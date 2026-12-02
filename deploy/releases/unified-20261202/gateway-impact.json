@@ -1,0 +1,39 @@
+{
+  "method": "TypeScript compiler alias resolution of non-type named imports, transitively following file imports; excludes tests/CLI, does not prove absence of barrel top-level side effects or dynamic imports",
+  "gatewayDatabaseRuntimeSymbols": {
+    "DispatchPolicyRepository": "packages/database/src/repositories/dispatch-policy-repository.ts",
+    "EmployeeQuotaRepository": "packages/database/src/repositories/employee-quota-repository.ts",
+    "GatewayLedgerRepository": "packages/database/src/repositories/gateway-ledger-repository.ts",
+    "OperatingBillClosedError": "packages/database/src/repositories/operating-bill-write-barrier.ts",
+    "QuotaBlockRepository": "packages/database/src/repositories/quota-block-repository.ts",
+    "QuotaGateRepository": "packages/database/src/repositories/quota-gate-repository.ts",
+    "ResourcePoolRepository": "packages/database/src/repositories/resource-pool-repository.ts",
+    "RuntimeAssuranceRepository": "packages/database/src/repositories/runtime-assurance-repository.ts",
+    "createKysely": "packages/database/src/kysely.ts",
+    "listEnabledBillingRulesAt": "packages/database/src/repositories/billing-rule-applicability.ts",
+    "loadQuiescenceGate": "packages/database/src/repositories/provider-finance-quiescence.ts",
+    "summarizeLedgerUsageQuality": "packages/database/src/repositories/gateway-ledger-settlement.ts"
+  },
+  "visitedFiles": 127,
+  "changedDatabaseFiles": [
+    "packages/database/src/__tests-integration__/operating-analysis.integration.test.ts",
+    "packages/database/src/__tests-integration__/pool042-dashboard-resource-usage.integration.test.ts",
+    "packages/database/src/exports/delivery-ledger.ts",
+    "packages/database/src/repositories/dashboard-breakdown.ts",
+    "packages/database/src/repositories/dashboard-home-types.ts",
+    "packages/database/src/repositories/dashboard-home.ts",
+    "packages/database/src/repositories/dashboard-repository.ts",
+    "packages/database/src/repositories/operating-analysis-purchases.ts",
+    "packages/database/src/repositories/operating-analysis-repository.ts",
+    "packages/database/src/repositories/operating-bill-draft.ts",
+    "packages/database/src/repositories/operating-bill-finance-projection.ts",
+    "packages/database/src/repositories/operating-bill-finance-quality.ts",
+    "packages/database/src/repositories/operating-bill-repository.ts",
+    "packages/database/src/repositories/operating-bill-types.ts",
+    "packages/database/src/repositories/provider-finance-api-cost-gaps.ts",
+    "packages/database/src/repositories/resource-model-usage.ts",
+    "packages/database/src/repositories/usage-overview-allocations.ts",
+    "packages/database/src/repositories/usage-overview-repository.ts"
+  ],
+  "changedFilesInResolvedImportClosure": []
+}

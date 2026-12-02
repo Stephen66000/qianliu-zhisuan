@@ -1,0 +1,53 @@
+{
+  "candidate_id": "unified-source-20261202",
+  "status": "source_candidate_validated_no_production_replacement",
+  "checkout": "/Users/stephen/Projects/qianliu-zhisuan-source",
+  "branch": "codex/zhisuan-unified-release-20261202",
+  "base_commit": "fd7cd7053dcdc53d5c49e76c6060994f48ab6492",
+  "changes": {
+    "packages/provider-adapters/src/model-discovery-parser.ts": "a7ba7edac7678b33da355d095b05e8ac47785d38192901befdedbd97f86283f2",
+    "packages/provider-adapters/src/__tests__/model-discovery-parser-overlay.test.ts": "dafe117c3bc2b8ad314d1b0a4b5356386e8cfccf7b6b5f60b4a4f66f477e8d67"
+  },
+  "overlay_source_sha256": "a7ba7edac7678b33da355d095b05e8ac47785d38192901befdedbd97f86283f2",
+  "overlay_sha_matches": true,
+  "overlay_dockerfile_review": {
+    "from": "ic-control-api:release-ededb51-20261112",
+    "copy_target": "/app/packages/provider-adapters/src/model-discovery-parser.ts",
+    "run_instructions": 0
+  },
+  "validation": {
+    "node": "22.23.4",
+    "vitest": "3.2.4",
+    "targeted_test_files": 4,
+    "targeted_tests_passed": 51,
+    "new_regressions_on_unpatched_base": {
+      "failed": 3,
+      "passed": 1
+    },
+    "provider_adapters_typecheck": "PASS",
+    "changed_files_eslint": "PASS",
+    "git_diff_check": "PASS",
+    "provider_calls": 0,
+    "production_database_access": false,
+    "container_build_performed": false,
+    "full_suite_performed": false,
+    "gateway_typecheck": "PASS",
+    "gateway_targeted_test_files": 3,
+    "gateway_targeted_tests_passed": 21,
+    "total_targeted_tests_passed": 72
+  },
+  "release_strategy": {
+    "web": "retain current ededb51 image; no source build input change to main",
+    "worker": "retain current fd7cd70 image",
+    "control-api": "retain current overlay: tracked runtime build inputs equal ededb51 plus exact parser; no new production image needed for source consolidation",
+    "gateway": "retain 2968765 image: changed database reader files absent from gateway resolved runtime named-import closure; see gateway-impact.json and component-impact.md"
+  },
+  "not_claimed": [
+    "full-stack source equivalence",
+    "production compatibility acceptance",
+    "registry pullability",
+    "new deployable image built",
+    "main merged or pushed"
+  ],
+  "source_evidence": "/Users/stephen/Projects/仟流 Agent/_knowledge_base/仟流智算统一发布版本核验-2026年12月/control-overlay-source/retrieval-manifest.json"
+}

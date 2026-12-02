@@ -112,9 +112,15 @@ export function normalizeModel(
 }
 
 function sanitizeDocument(text: string): string {
-  return text.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<!--[\s\S]*?-->/g, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&").replace(/\r/g, "");
+  // Documentation templates and link destinations can contain slugs that resemble model IDs.
+  return text
+    .replace(/<(script|style|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\]\([^\r\n)]*\)/g, "]")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/\r/g, "");
 }
 
 export function cloneDiscoveryResult(result: ModelDiscoveryResult): ModelDiscoveryResult {

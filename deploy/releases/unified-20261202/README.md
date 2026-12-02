@@ -1,0 +1,11 @@
+# Unified source candidate — 2026-12-02
+
+This candidate incorporates the parser-only production overlay into source based on main `fd7cd7053dcdc53d5c49e76c6060994f48ab6492`. It prevents hidden HTML templates and Markdown link destinations from adding spurious model IDs to the discovered catalog. The production parser bytes are preserved exactly; the only additional code is a regression test file.
+
+The recovered Dockerfile has one FROM (`ic-control-api:release-ededb51-20261112`) and one COPY to `/app/packages/provider-adapters/src/model-discovery-parser.ts`, with no RUN steps. The recovered parser, patch and Dockerfile hashes match the production collection receipt. The overlay revision label is not asserted to be a resolvable Git commit.
+
+Under Node 22.23.4, 51 targeted tests passed (parser overlay, discovery, discovery probe and control-plane discovery persistence). Three new regression cases fail on the unpatched base; the visible-preview rejection case passes on both versions. Provider-adapters type checking, changed-file ESLint and `git diff --check` passed. Tests use synthetic documents and mocked requests, with no real Provider or production database access. Dependency installation used the frozen pnpm 11.11.0 lockfile; the host installer was Node 26, while all reported tests/typecheck/lint used isolated Node 22.23.4. No dependency file changed.
+
+`candidate.json` records the source hashes and validation scope. This is an isolated source candidate, not a newly built image or a completed production replacement; the final local commit is recorded in the external handoff evidence. Preserve all four currently running images. Web and Worker need no rebuild for label consistency; Control's deployed parser already matches this candidate. Gateway's shared database package differs from main, so the running four-image combination is not represented as four identical source trees. See `component-impact.md` and `gateway-impact.json` for the component-level retention decision.
+
+Before any replacement, bind each actual image to its reviewed source/build inputs, preserve rollback images and effective configuration, and validate only the components that will change. Do not run historical migration/rollback scripts. No account, registration or App-login implementation is part of this candidate.
