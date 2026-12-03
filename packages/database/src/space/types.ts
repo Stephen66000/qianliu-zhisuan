@@ -227,6 +227,7 @@ export interface SpaceReserveInput {
   requestHash: string;
   modelAlias: string;
   brandId: SpaceLedgerBrandId;
+  upstreamModel?: string;
   messages: unknown[];
   tools?: unknown;
   toolChoice?: unknown;

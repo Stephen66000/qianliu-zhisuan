@@ -627,4 +627,79 @@ describe("Space Gateway & Control-API 真实 HTTP 闭环 (C1/C2/C3)", () => {
     expect(decJson.items[0]!.usage_evidence_status).toBe("proven_not_dispatched");
     expect(decJson.items[0]!.reservation_disposition).toBe("released_unreached");
   });
+
+  it("支持通过环境变量覆盖 DeepSeek 与智谱实际 upstream_model", async () => {
+    const env = await bootPair();
+    const customCfg = readSpaceConfig({
+      SPACE_CONSUMPTION_ENABLED: "true",
+      SPACE_ENTITLEMENT_OPEN: "true",
+      SPACE_ENTITLEMENT_GRAYSCALE_MODE: "all",
+      SPACE_MONTHLY_CLAIM_ACCOUNT_CAP: "100",
+      SPACE_OPERATING_ENTERPRISE_ID: ENT_ID,
+      SPACE_PUBLIC_ORIGIN: ISSUER,
+      SPACE_INTROSPECT_URL: "http://127.0.0.1:1/unused",
+      SPACE_INTERNAL_SHARED_SECRET: INTERNAL_SECRET,
+      ESTIMATED_WRITEOFF_ENABLED: "false",
+      SPACE_DEEPSEEK_UPSTREAM_MODEL: "deepseek-flash",
+      SPACE_ZHIPU_UPSTREAM_MODEL: "glm-5.3",
+      PERSONAL_DAILY_COST_CAP_CNY_MICRO: "500000000",
+      PERSONAL_MONTHLY_COST_CAP_CNY_MICRO: "5000000000",
+      PERSONAL_DEEPSEEK_DAILY_CAP_CNY_MICRO: "200000000",
+      PERSONAL_ZHIPU_DAILY_CAP_CNY_MICRO: "200000000",
+      PERSONAL_ZHIPU_DAILY_PLAN_QUOTA_CAP: "100",
+      PERSONAL_MAX_CONCURRENCY: "10",
+      PERSONAL_RPM_LIMIT: "60",
+    });
+    expect(customCfg.spaceDeepseekUpstreamModel).toBe("deepseek-flash");
+    expect(customCfg.spaceZhipuUpstreamModel).toBe("glm-5.3");
+    env.setConfig({
+      spaceDeepseekUpstreamModel: customCfg.spaceDeepseekUpstreamModel,
+      spaceZhipuUpstreamModel: customCfg.spaceZhipuUpstreamModel,
+    });
+
+    await fetch(`${env.ctrlUrl}/internal/space/principals/ensure`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-space-internal-auth": INTERNAL_SECRET },
+      body: JSON.stringify({
+        issuer: ISSUER,
+        account_id: "acc_http_1",
+        display_label: "cu***@qianliu.com",
+        account_status: "active",
+      }),
+    });
+    await fetch(`${env.ctrlUrl}/internal/space/entitlements/monthly-claim`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-space-internal-auth": INTERNAL_SECRET },
+      body: JSON.stringify({
+        issuer: ISSUER,
+        account_id: "acc_http_1",
+        idempotency_key: "claim-custom-model-01",
+      }),
+    });
+
+    const dsRes = await fetch(`${env.gwUrl}/space/v1/chat/completions`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer tok_dev1",
+        "idempotency-key": "invoke-custom-ds-01",
+      },
+      body: JSON.stringify({ model: "qianliu-deepseek", messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(dsRes.status).toBe(200);
+
+    const zpRes = await fetch(`${env.gwUrl}/space/v1/chat/completions`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer tok_dev1",
+        "idempotency-key": "invoke-custom-zp-01",
+      },
+      body: JSON.stringify({ model: "ql-glm-5.2", messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(zpRes.status).toBe(200);
+
+    expect(env.upstreamCalls.map((c) => c.upstreamModel)).toEqual(["deepseek-flash", "glm-5.3"]);
+    expect(env.upstreamCalls.map((c) => c.resource.providerResourceId)).toEqual(["res-ds", "res-zp"]);
+  });
 });

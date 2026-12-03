@@ -101,7 +101,9 @@ export function reserveAttemptInMemory(
   );
 
   const upstreamModel =
-    SPACE_MODEL_UPSTREAM[input.modelAlias] ?? (input.brandId === "deepseek" ? "deepseek-chat" : "glm-5.2");
+    input.upstreamModel?.trim() ||
+    SPACE_MODEL_UPSTREAM[input.modelAlias] ||
+    (input.brandId === "deepseek" ? "deepseek-chat" : "glm-5.2");
   const resource = selectPersonalResourceInMemory(state, {
     enterpriseId: input.enterpriseId,
     brandId: input.brandId,

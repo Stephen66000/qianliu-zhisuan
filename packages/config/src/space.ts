@@ -23,6 +23,8 @@ export interface SpaceConfig {
   spaceIntrospectUrl: string | null;
   spaceInternalSharedSecret: string | null;
   estimatedWriteoffEnabled: boolean;
+  spaceDeepseekUpstreamModel?: string;
+  spaceZhipuUpstreamModel?: string;
   poolBudget: SpacePoolBudgetConfig | null;
 }
 
@@ -59,6 +61,8 @@ export function readSpaceConfig(env: NodeJS.ProcessEnv = process.env): SpaceConf
   const spaceIntrospectUrl = env.SPACE_INTROSPECT_URL?.trim() || null;
   const spaceInternalSharedSecret = env.SPACE_INTERNAL_SHARED_SECRET?.trim() || null;
   const spaceOperatingEnterpriseId = env.SPACE_OPERATING_ENTERPRISE_ID?.trim() || null;
+  const spaceDeepseekUpstreamModel = env.SPACE_DEEPSEEK_UPSTREAM_MODEL?.trim() || "deepseek-chat";
+  const spaceZhipuUpstreamModel = env.SPACE_ZHIPU_UPSTREAM_MODEL?.trim() || "glm-5.2";
 
   const dailyCostCapCnyMicro = parseOptionalPositiveBigInt(env.PERSONAL_DAILY_COST_CAP_CNY_MICRO, "PERSONAL_DAILY_COST_CAP_CNY_MICRO");
   const monthlyCostCapCnyMicro = parseOptionalPositiveBigInt(env.PERSONAL_MONTHLY_COST_CAP_CNY_MICRO, "PERSONAL_MONTHLY_COST_CAP_CNY_MICRO");
@@ -104,6 +108,8 @@ export function readSpaceConfig(env: NodeJS.ProcessEnv = process.env): SpaceConf
     spaceIntrospectUrl,
     spaceInternalSharedSecret,
     estimatedWriteoffEnabled,
+    spaceDeepseekUpstreamModel,
+    spaceZhipuUpstreamModel,
     poolBudget,
   };
 }

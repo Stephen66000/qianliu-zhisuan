@@ -194,7 +194,9 @@ export async function reserveAttemptPg(
 
     const minuteAgo = new Date(now.getTime() - 60_000);
     const upstreamModel =
-      SPACE_MODEL_UPSTREAM[input.modelAlias] ?? (input.brandId === "deepseek" ? "deepseek-chat" : "glm-5.2");
+      input.upstreamModel?.trim() ||
+      SPACE_MODEL_UPSTREAM[input.modelAlias] ||
+      (input.brandId === "deepseek" ? "deepseek-chat" : "glm-5.2");
     const { candidates, missingBillingRuleCount } = await loadPgIsolationCandidates(trx, {
       enterpriseId: input.enterpriseId,
       brandId: input.brandId,

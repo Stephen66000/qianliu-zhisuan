@@ -261,6 +261,11 @@ export function registerSpaceGatewayRoutes(app: FastifyInstance, deps: SpaceGate
       if (!cfg.spaceOperatingEnterpriseId) {
         throw new SpaceDomainError(503, "PERSONAL_SERVICE_TEMPORARILY_UNAVAILABLE", "个人运营企业配置缺失");
       }
+      const effectiveUpstreamModel =
+        (parsed.brandId === "deepseek"
+          ? cfg.spaceDeepseekUpstreamModel
+          : cfg.spaceZhipuUpstreamModel
+        )?.trim() || parsed.modelRoute.upstreamModel;
       const reserved = await deps.store.reserveAttempt({
         enterpriseId: cfg.spaceOperatingEnterpriseId,
         issuer: identity.issuer,
@@ -269,6 +274,7 @@ export function registerSpaceGatewayRoutes(app: FastifyInstance, deps: SpaceGate
         requestHash: parsed.requestHash,
         modelAlias: parsed.modelAlias,
         brandId: parsed.brandId,
+        upstreamModel: effectiveUpstreamModel,
         messages: Array.isArray(parsed.body.messages) ? parsed.body.messages : [],
         tools: parsed.body.tools,
         toolChoice: parsed.body.tool_choice,
@@ -323,7 +329,7 @@ export function registerSpaceGatewayRoutes(app: FastifyInstance, deps: SpaceGate
         attemptId: reserved.attempt.id,
         brandId: parsed.brandId,
         modelAlias: parsed.modelAlias,
-        upstreamModel: parsed.modelRoute.upstreamModel,
+        upstreamModel: effectiveUpstreamModel,
         resource: reserved.resource,
         effectiveMaxTokens: reserved.effectiveMaxTokens,
         body: parsed.body,
