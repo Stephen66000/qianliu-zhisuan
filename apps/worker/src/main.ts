@@ -36,6 +36,7 @@ import { runCodingPlanQuotaTick } from "./coding-plan-quota/runner.js";
 import { runDirectorySyncTick } from "./directory/runner.js";
 import { runProviderOperatingSyncTick } from "./provider-operating-sync/runner.js";
 import { runUsageAggregateTick } from "./usage-aggregate/runner.js";
+import { runSpaceReconciliationOnce } from "./space/reconciliation-jobs.js";
 import { createClient } from "redis";
 import {
   runDailyTokenReport,
@@ -355,6 +356,7 @@ async function runRuntimeAssuranceScheduler(): Promise<void> {
           if (operating) {
             console.log(JSON.stringify({ event: "provider_operating_sync_tick_completed", ...operating }));
           }
+          await runIsolated("space_reconciliation", () => runSpaceReconciliationOnce(db));
           if (readFeatureFlags(process.env).FEATURE_DIRECTORY_IMPORT) {
             try {
               const dirSync = await runDirectorySyncTick({

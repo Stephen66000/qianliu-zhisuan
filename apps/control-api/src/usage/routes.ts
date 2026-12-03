@@ -22,7 +22,7 @@ const UsageListQuerySchema = z
     search: z.string().trim().max(255).optional(),
     principal_id: z.string().uuid().optional(),
     project_id: z.string().uuid().optional(),
-    subject_type: z.enum(["EMPLOYEE", "PROJECT", "employee", "project"]).optional(),
+    subject_type: z.enum(["EMPLOYEE", "PROJECT", "PERSONAL", "employee", "project", "personal"]).optional(),
     client_id: z.string().trim().min(1).max(64).optional(),
     agent_family: z.enum(["WORKBUDDY", "CODEX", "ZCODE", "CLAUDE_CODE", "QIANLIU_IDE", "OTHER", "UNKNOWN"]).optional(),
     provider_id: z.string().uuid().optional(),

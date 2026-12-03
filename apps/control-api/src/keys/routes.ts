@@ -86,6 +86,9 @@ export function registerKeyRoutes(app: FastifyInstance): void {
       if (!principal) {
         return reply.code(404).send({ error: "not_found", message: "主体不存在" });
       }
+      if (principal.type === "PERSONAL") {
+        return reply.code(409).send({ error: "invalid_state", message: "Space 个人主体不支持创建企业 API Key" });
+      }
       if (principal.status !== "ACTIVE") {
         return reply.code(409).send({ error: "invalid_state", message: "主体已停用，不能生成 Key" });
       }
@@ -170,6 +173,9 @@ export function registerKeyRoutes(app: FastifyInstance): void {
       const principal = await app.principalRepo.findById(ent, principalId);
       if (!principal) {
         return reply.code(404).send({ error: "not_found", message: "主体不存在" });
+      }
+      if (principal.type === "PERSONAL") {
+        return reply.code(409).send({ error: "invalid_state", message: "Space 个人主体不支持创建企业 API Key" });
       }
       if (principal.status !== "ACTIVE" || principal.archived_at !== null) {
         return reply.code(409).send({
@@ -267,6 +273,9 @@ export function registerKeyRoutes(app: FastifyInstance): void {
       const principal = await app.principalRepo.findById(ent, principalId);
       if (!principal) {
         return reply.code(404).send({ error: "not_found", message: "主体不存在" });
+      }
+      if (principal.type === "PERSONAL") {
+        return reply.code(409).send({ error: "invalid_state", message: "Space 个人主体不支持创建企业 API Key" });
       }
       if (principal.status !== "ACTIVE") {
         return reply.code(409).send({

@@ -22,7 +22,17 @@ import { registerResponsesRoute } from "./routes/responses.js";
 import { registerUnsupportedRoutes } from "./routes/unsupported.js";
 import { fromClassification, sendErrorEnvelope } from "./plugins/error-envelope.js";
 import { ERROR_CLASSIFICATION } from "@qianliu/domain";
-import { readPositiveIntEnv } from "@qianliu/config";
+import { readPositiveIntEnv, readSpaceConfig, type SpaceConfig } from "@qianliu/config";
+import { PostgresSpaceStore, type SpaceStore } from "@qianliu/database";
+import { decodeKek } from "@qianliu/provider-adapters";
+import {
+  HttpSpaceUpstreamCaller,
+  SpaceAuthVerifier,
+  createDatabaseSpaceEndpointResolver,
+  registerSpaceGatewayRoutes,
+  type SpaceEndpointResolver,
+  type SpaceUpstreamCaller,
+} from "./space/index.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -34,6 +44,19 @@ declare module "fastify" {
 export interface GatewayOptions {
   port?: number;
   host?: string;
+  credentialKek?: Buffer;
+  env?: NodeJS.ProcessEnv;
+  spaceStore?: SpaceStore;
+  spaceAuthVerifier?: SpaceAuthVerifier;
+  spaceUpstreamCaller?: SpaceUpstreamCaller;
+  spaceEndpointResolver?: SpaceEndpointResolver;
+  spaceFetch?: typeof fetch;
+  spaceConfig?: SpaceConfig;
+}
+
+function optionalDecodeKek(raw: string | undefined): Buffer | undefined {
+  if (!raw || !raw.trim()) return undefined;
+  return decodeKek(raw);
 }
 
 /**
@@ -52,7 +75,7 @@ export function buildGateway(
   db: Kysely<Database>,
   pepper: string,
   pipelineHandler: PipelineHandler,
-  _opts: GatewayOptions = {},
+  opts: GatewayOptions = {},
 ): FastifyInstance {
   const app = Fastify({
     logger: { level: process.env.LOG_LEVEL ?? "info" },
@@ -138,6 +161,34 @@ export function buildGateway(
     registerMessagesRoute(child, auth, guardedModelAuthorization, pipelineHandler);
     registerResponsesRoute(child, auth, guardedModelAuthorization, pipelineHandler);
     registerUnsupportedRoutes(child, auth);
+  });
+
+  const spaceEnv = opts.env ?? process.env;
+  const spaceConfig = opts.spaceConfig ?? readSpaceConfig(spaceEnv);
+  const spaceStore = opts.spaceStore ?? new PostgresSpaceStore(db);
+  const spaceAuthVerifier =
+    opts.spaceAuthVerifier ??
+    new SpaceAuthVerifier({
+      store: spaceStore,
+      spacePublicOrigin: spaceConfig.spacePublicOrigin,
+      introspectUrl: spaceConfig.spaceIntrospectUrl,
+      internalSharedSecret: spaceConfig.spaceInternalSharedSecret,
+      fetchImpl: opts.spaceFetch,
+    });
+  const spaceEndpointResolver =
+    opts.spaceEndpointResolver ??
+    createDatabaseSpaceEndpointResolver({
+      db,
+      credentialKek: opts.credentialKek ?? optionalDecodeKek(spaceEnv.CREDENTIAL_KEK),
+      env: spaceEnv,
+    });
+  const spaceUpstreamCaller =
+    opts.spaceUpstreamCaller ?? new HttpSpaceUpstreamCaller(spaceEndpointResolver, opts.spaceFetch);
+  registerSpaceGatewayRoutes(app, {
+    store: spaceStore,
+    authVerifier: spaceAuthVerifier,
+    upstreamCaller: spaceUpstreamCaller,
+    getConfig: () => opts.spaceConfig ?? readSpaceConfig(spaceEnv),
   });
 
   app.get("/health", async () => ({ status: "ok", service: "gateway" }));

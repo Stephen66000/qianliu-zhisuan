@@ -14,6 +14,16 @@
 # qianliu.example.com {
 # 内网/试点 HTTP（Mac Mini 局域网）：
 :80 {
+	# 内部服务间通道 /internal/space/* 严禁在公网反代暴露（仅限内网/容器私网直连 control-api:8788）。
+	handle /internal/space/* {
+		respond "Forbidden" 403
+	}
+	# Space 个人模型统一入口（C0 合同 02 §3.2）：/space/v1/* → Gateway（独立于企业 /v1/* 鉴权链路）
+	handle /space/v1/* {
+		reverse_proxy gateway:8787 {
+			flush_interval -1
+		}
+	}
 	# Gateway 北向 API（OpenAI/Anthropic 兼容；客户端也可直连 gateway:8787）
 	handle /v1/* {
 		reverse_proxy gateway:8787 {

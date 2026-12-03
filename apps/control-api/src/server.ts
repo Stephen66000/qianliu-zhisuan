@@ -80,9 +80,14 @@ import {
   readFeatureFlags,
   readProviderFinanceMode,
   readPositiveIntEnv,
+  readSpaceConfig,
   type FeatureFlags,
   type ProviderFinanceMode,
+  type SpaceConfig,
 } from "@qianliu/config";
+import type { SpaceAuthInvalidateRequest } from "@qianliu/contracts";
+import { PostgresSpaceStore, type SpaceStore } from "@qianliu/database";
+import { registerSpaceAdminRoutes, registerSpaceInternalRoutes } from "./space/index.js";
 
 /** 已认证管理员的请求上下文（auth-guard 注入）。 */
 export interface AdminContext {
@@ -148,6 +153,9 @@ export function readRequestBodyLimit(env: NodeJS.ProcessEnv): number {
 export interface ControlApiOptions {
   port?: number;
   host?: string;
+  spaceStore?: SpaceStore;
+  spaceConfig?: SpaceConfig;
+  onSpaceAuthInvalidate?: (req: SpaceAuthInvalidateRequest) => Promise<void> | void;
 }
 
 function alertThresholdsFromEnv(env: NodeJS.ProcessEnv): AlertThresholds {
@@ -190,7 +198,7 @@ function alertThresholdsFromEnv(env: NodeJS.ProcessEnv): AlertThresholds {
   };
 }
 
-export function buildControlApi(db: Kysely<Database>, _opts: ControlApiOptions = {}): FastifyInstance {
+export function buildControlApi(db: Kysely<Database>, opts: ControlApiOptions = {}): FastifyInstance {
   const featureFlags = readFeatureFlags(process.env);
   const providerFinanceMode = readProviderFinanceMode(process.env);
   const app = Fastify({
@@ -331,6 +339,17 @@ export function buildControlApi(db: Kysely<Database>, _opts: ControlApiOptions =
     if (featureFlags.FEATURE_DEPARTMENT_COST) registerDepartmentCostRoutes(child);
     if (featureFlags.FEATURE_DIRECTORY_IMPORT) registerDirectoryRoutes(child);
     await child.register(wecomCallbackRoutes);
+    const spaceStore = opts.spaceStore ?? new PostgresSpaceStore(db);
+    const getSpaceConfig = () => opts.spaceConfig ?? readSpaceConfig(process.env);
+    registerSpaceInternalRoutes(child, {
+      store: spaceStore,
+      getConfig: getSpaceConfig,
+      onAuthInvalidate: opts.onSpaceAuthInvalidate,
+    });
+    registerSpaceAdminRoutes(child, {
+      store: spaceStore,
+      getConfig: getSpaceConfig,
+    });
   });
 
   return app;
