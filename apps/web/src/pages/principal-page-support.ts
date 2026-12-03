@@ -15,6 +15,7 @@ export type PrincipalTab = "principals" | "directory" | "batch-authorization";
 export const TYPE_LABEL: Record<Principal["type"], string> = {
   EMPLOYEE: "员工",
   PROJECT: "项目",
+  PERSONAL: "Space 个人",
 };
 
 export function resolvePrincipalTab(

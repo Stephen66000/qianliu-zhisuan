@@ -25,6 +25,7 @@ import { EmployeeModelRulesPage } from "./EmployeeModelRules";
 import { PrincipalCreateForm } from "../components/principals/PrincipalCreateForm";
 import { PrincipalAccountingPanel } from "../components/principals/PrincipalAccountingPanel";
 import { PrincipalAccessPanel } from "../components/principals/PrincipalAccessPanel";
+import { SpacePersonalEntitlementsPanel } from "../components/principals/SpacePersonalEntitlementsPanel";
 import {
   resolvePrincipalTab,
   TYPE_LABEL,
@@ -50,25 +51,24 @@ export function PrincipalsPage() {
     setActiveTab(tab);
   };
   const [principalScope, setPrincipalScope] = useState<"active" | "disabled" | "archived">("active");
-  const query = usePrincipals(
-    principalScope === "archived" ? "only" : "exclude",
-    principalScope === "active" ? "ACTIVE" : principalScope === "disabled" ? "DISABLED" : undefined,
-  );
+  const [typeFilter, setTypeFilter] = useState<"ALL" | "EMPLOYEE" | "PROJECT" | "PERSONAL">("ALL");
+  const scopeStatus =
+    principalScope === "active" ? "ACTIVE" : principalScope === "disabled" ? "DISABLED" : undefined;
+  const scopeArchived = principalScope === "archived" ? "only" : "exclude";
+  const extraTypeArgs: ["EMPLOYEE" | "PROJECT" | "PERSONAL"] | [] =
+    typeFilter === "ALL" ? [] : [typeFilter];
+  const query = usePrincipals(scopeArchived, scopeStatus, ...extraTypeArgs);
   useRedirectOnUnauthorized(query.error);
   const queryClient = useQueryClient();
 
   const [showCreate, setShowCreate] = useState(false);
   const [disableTarget, setDisableTarget] = useState<Principal | null>(null);
   const [selected, setSelected] = useState<Principal | null>(null);
+  const [spaceTarget, setSpaceTarget] = useState<Principal | null>(null);
   const [editTarget, setEditTarget] = useState<Principal | null>(null);
-  const [accountingTarget, setAccountingTarget] = useState<Principal | null>(
-    null,
-  );
+  const [accountingTarget, setAccountingTarget] = useState<Principal | null>(null);
   const [editName, setEditName] = useState("");
-  const [cleanupTarget, setCleanupTarget] = useState<{
-    principal: Principal;
-    preview: PrincipalCleanupPreview;
-  } | null>(null);
+  const [cleanupTarget, setCleanupTarget] = useState<{ principal: Principal; preview: PrincipalCleanupPreview } | null>(null);
 
 
   const disableMutation = useMutation({
@@ -98,9 +98,7 @@ export function PrincipalsPage() {
     onSuccess: (result) => {
       void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.principals });
       void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.dashboard });
-      setSelected((current) =>
-        current?.id === result.principal.id ? result.principal : current,
-      );
+      setSelected((current) => (current?.id === result.principal.id ? result.principal : current));
       setEditTarget(null);
     },
   });
@@ -152,6 +150,7 @@ export function PrincipalsPage() {
       ) : (
         <>
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
         <label className="flex items-center gap-2 text-[13px] text-ql-fg-secondary">
           显示范围
           <select
@@ -166,6 +165,23 @@ export function PrincipalsPage() {
             <option value="archived">归档</option>
           </select>
         </label>
+        <label className="flex items-center gap-2 text-[13px] text-ql-fg-secondary">
+          主体类型
+          <select
+            aria-label="主体类型"
+            className={`${INPUT_CLASS} h-9 w-auto`}
+            onChange={(event) =>
+              setTypeFilter(event.target.value as "ALL" | "EMPLOYEE" | "PROJECT" | "PERSONAL")
+            }
+            value={typeFilter}
+          >
+            <option value="ALL">全部类型</option>
+            <option value="EMPLOYEE">员工主体</option>
+            <option value="PROJECT">项目主体</option>
+            <option value="PERSONAL">Space 个人</option>
+          </select>
+        </label>
+        </div>
         <Button
           variant="primary"
           onClick={() => setShowCreate((v) => !v)}
@@ -224,7 +240,9 @@ export function PrincipalsPage() {
                       <td className="py-2.5 pr-4 text-ql-fg-secondary">
                         {p.type === "PROJECT"
                           ? "随负责人部门"
-                          : (p.department_label ?? "待设置")}
+                          : p.type === "PERSONAL"
+                            ? "—"
+                            : (p.department_label ?? "待设置")}
                       </td>
                       <td className="py-2.5 pr-4">
                     <StatusTag tone={p.status === "DISABLED" ? "danger" : "neutral"}>
@@ -240,7 +258,7 @@ export function PrincipalsPage() {
                   </td>
                       <td className="py-2.5 text-right">
                         <div className="flex justify-end gap-1">
-                          {!p.archived_at &&
+                          {p.type !== "PERSONAL" && !p.archived_at &&
                           featureFlags.FEATURE_DEPARTMENT_COST ? (
                             <Button variant="ghost" size="sm" data-write-action
                               onClick={() => setAccountingTarget(p)}
@@ -259,13 +277,22 @@ export function PrincipalsPage() {
                               成员与归集
                             </Link>
                           ) : null}
-                          <Button variant="ghost" size="sm"
-                        onClick={() => setSelected(selected?.id === p.id ? null : p)}
-                        type="button"
-                      >
-                        {selected?.id === p.id ? "收起配置" : "接入配置"}
-                      </Button>
-                          {!p.archived_at ? (
+                          {p.type === "PERSONAL" ? (
+                            <Button variant="ghost" size="sm"
+                              onClick={() => setSpaceTarget(spaceTarget?.id === p.id ? null : p)}
+                              type="button"
+                            >
+                              {spaceTarget?.id === p.id ? "收起用量" : "个人用量"}
+                            </Button>
+                          ) : (
+                            <Button variant="ghost" size="sm"
+                              onClick={() => setSelected(selected?.id === p.id ? null : p)}
+                              type="button"
+                            >
+                              {selected?.id === p.id ? "收起配置" : "接入配置"}
+                            </Button>
+                          )}
+                          {p.type !== "PERSONAL" && !p.archived_at ? (
                             <Button variant="ghost" size="sm"
                               onClick={() => {
                                 setEditTarget(p);
@@ -293,7 +320,7 @@ export function PrincipalsPage() {
                           重新启用
                         </Button>
                       ) : null}
-                          {!p.archived_at ? (
+                          {p.type !== "PERSONAL" && !p.archived_at ? (
                         <Button variant="ghost" size="sm" data-write-action
                           disabled={previewMutation.isPending}
                           onClick={() => previewMutation.mutate(p)}
@@ -321,11 +348,18 @@ export function PrincipalsPage() {
           {selected ? (
             <PrincipalAccessPanel key={selected.id} principal={selected} />
           ) : null}
+          {spaceTarget ? (
+            <SpacePersonalEntitlementsPanel key={spaceTarget.id} principal={spaceTarget} />
+          ) : null}
 
           <ConfirmDialog
         danger
         confirmLabel="确认停用"
-        impact={`停用后「${disableTarget?.name}」将无法调用任何模型，其全部有效 Key 将被同步撤销。该操作可通过重新启用恢复。`}
+        impact={
+          disableTarget?.type === "PERSONAL"
+            ? `停用后「${disableTarget.name}」将无法领取或发起个人模型调用，在途请求仍继续结算。恢复后不增发额度，也不复活已撤销设备。`
+            : `停用后「${disableTarget?.name}」将无法调用任何模型，其全部有效 Key 将被同步撤销。该操作可通过重新启用恢复。`
+        }
         loading={disableMutation.isPending}
         onCancel={() => setDisableTarget(null)}
         onConfirm={() => disableTarget && disableMutation.mutate(disableTarget)}

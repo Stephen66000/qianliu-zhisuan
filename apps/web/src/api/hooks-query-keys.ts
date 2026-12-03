@@ -14,6 +14,8 @@ export const QUERY_KEYS = {
   dispatchPolicies: ["dispatch-policies"] as const,
   supplyForecasts: ["supply-forecasts"] as const,
   principals: ["principals"] as const,
+  spaceEntitlements: (principalId: string, periodMonth?: string) =>
+    ["principals", principalId, "space-entitlements", periodMonth ?? "current"] as const,
   accessConfiguration: (principalId: string) => ["principals", principalId, "access-configuration"] as const,
   providerResources: ["provider-resources"] as const,
   resourceRoutes: (resourceId: string) =>

@@ -59,7 +59,7 @@ function ProjectFilter({ principals, value, onChange }: {
   </label>;
 }
 
-const DETAIL_FILTERS = ["search", "principal_id", "project_id", "client_id", "agent_family", "provider_id", "provider_resource_id", "unified_model", "status", "from", "to", "to_exclusive", "overage_only", "settled_only", "page"];
+const DETAIL_FILTERS = ["search", "principal_id", "project_id", "subject_type", "client_id", "agent_family", "provider_id", "provider_resource_id", "unified_model", "status", "from", "to", "to_exclusive", "overage_only", "settled_only", "page"];
 
 export function UsagePage() {
   const flags = useFeatureFlags();
@@ -250,6 +250,15 @@ function UsageDetailsPage() {
             </select>
           </label>
           <ProjectFilter principals={principalItems} value={searchParamValue(searchParams, "project_id")} onChange={(value) => setFilter("project_id", value)} />
+          <label>
+            <span className="mb-1 block text-[13px] text-ql-fg-secondary">主体类型</span>
+            <select aria-label="主体类型筛选" className={`${inputClass} w-full`} onChange={(event) => setFilter("subject_type", event.target.value)} value={searchParams.get("subject_type") ?? ""}>
+              <option value="">全部类型</option>
+              <option value="EMPLOYEE">员工</option>
+              <option value="PROJECT">项目</option>
+              <option value="PERSONAL">Space 个人</option>
+            </select>
+          </label>
           <label>
             <span className="mb-1 block text-[13px] text-ql-fg-secondary">Agent</span>
             <select aria-label="Agent" className={`${inputClass} w-full`} onChange={(event) => setFilter("agent_family", event.target.value)} value={searchParams.get("agent_family") ?? ""}>

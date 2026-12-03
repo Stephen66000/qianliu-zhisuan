@@ -31,6 +31,7 @@ export {
 } from "./hooks-resources";
 export {
   usePrincipals,
+  usePrincipalSpaceEntitlements,
   useProviders,
   useUnifiedModels,
   useGrants,

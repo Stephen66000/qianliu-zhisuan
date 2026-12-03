@@ -106,7 +106,7 @@ export interface AdminAccount {
 export interface Principal {
   id: string;
   enterprise_id: string;
-  type: "EMPLOYEE" | "PROJECT";
+  type: "EMPLOYEE" | "PROJECT" | "PERSONAL";
   name: string;
   department_label: string | null;
   status: "ACTIVE" | "DISABLED";
@@ -428,3 +428,4 @@ export interface PrincipalKeysResult {
 }
 
 export * from "./diagnostic-types";
+export type { SpaceAdminEntitlementsResponse } from "@qianliu/contracts";

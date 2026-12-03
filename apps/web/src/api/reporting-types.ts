@@ -323,7 +323,7 @@ export interface UsageQueryParams {
   search?: string;
   principal_id?: string;
   project_id?: string;
-  subject_type?: "EMPLOYEE" | "PROJECT";
+  subject_type?: "EMPLOYEE" | "PROJECT" | "PERSONAL";
   client_id?: string;
   agent_family?: string;
   provider_id?: string;

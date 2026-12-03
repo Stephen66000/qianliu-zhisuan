@@ -15,22 +15,40 @@ import type {
   PrincipalKeysResult,
   PrincipalsResult,
   ProvidersResult,
+  SpaceAdminEntitlementsResponse,
   UnifiedModelsResult,
 } from "./types";
 
 export function usePrincipals(
   archived: "exclude" | "only" | "all" = "exclude",
   status?: "ACTIVE" | "DISABLED",
+  type?: "EMPLOYEE" | "PROJECT" | "PERSONAL",
 ) {
   const query = new URLSearchParams({ archived });
   if (status) query.set("status", status);
+  if (type) query.set("type", type);
   const path = useCatalogPath("principals", `/principals?${query}`);
   return useQuery({
-    queryKey: [...QUERY_KEYS.principals, archived, status ?? "all-statuses", path],
+    queryKey: [...QUERY_KEYS.principals, archived, status ?? "all-statuses", type ?? "all-types", path],
     queryFn: ({ signal }) =>
       get<PrincipalsResult>(path, signal),
     retry: 1,
     staleTime: 30_000,
+  });
+}
+
+export function usePrincipalSpaceEntitlements(
+  principalId: string | null,
+  periodMonth?: string,
+) {
+  const qs = periodMonth ? `?period_month=${encodeURIComponent(periodMonth)}` : "";
+  return useQuery({
+    queryKey: QUERY_KEYS.spaceEntitlements(principalId ?? "", periodMonth),
+    queryFn: ({ signal }) =>
+      get<SpaceAdminEntitlementsResponse>(`/principals/${principalId}/space-entitlements${qs}`, signal),
+    enabled: principalId !== null,
+    retry: 1,
+    staleTime: 15_000,
   });
 }
 

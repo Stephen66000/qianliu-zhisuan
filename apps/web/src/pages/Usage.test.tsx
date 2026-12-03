@@ -307,4 +307,20 @@ describe("W18 用量账本", () => {
     expect(openSpy).toHaveBeenCalledWith(expect.stringContaining("/api/usage/export?search=req-123"), "_blank");
     openSpy.mockRestore();
   });
+
+  it("12.3 直达 /usage?subject_type=PERSONAL 自动切入明细并支持主体类型筛选", async () => {
+    const user = userEvent.setup();
+    useUsageMock.mockReturnValue({
+      isLoading: false,
+      error: null,
+      data: usageResult([{ ...sampleRecord(), principalName: "sp***@qianliu.com", principalType: "PERSONAL" }], 1),
+      refetch: vi.fn(),
+    });
+    renderUsage("/usage?subject_type=PERSONAL");
+    expect(screen.queryByTestId("overview")).not.toBeInTheDocument();
+    expect(useUsageMock).toHaveBeenLastCalledWith(expect.objectContaining({ subject_type: "PERSONAL" }));
+    expect(screen.getAllByText("Space 个人").length).toBeGreaterThanOrEqual(1);
+    await user.selectOptions(screen.getByLabelText("主体类型"), "EMPLOYEE");
+    expect(useUsageMock).toHaveBeenLastCalledWith(expect.objectContaining({ subject_type: "EMPLOYEE" }));
+  });
 });
