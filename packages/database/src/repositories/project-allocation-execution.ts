@@ -56,6 +56,7 @@ export async function loadAllocationSourceLines(
            raw_input_tokens, raw_output_tokens, raw_cache_tokens, raw_reasoning_tokens,
            api_cost, api_cost_currency, package_line_cost, usage_quality, resource_mode
     FROM line_facts
+    WHERE source_principal_type IN ('EMPLOYEE', 'PROJECT')
     ORDER BY ledger_line_id`.execute(db);
   return rows.map((row) => ({
     ledgerLineId: row.ledger_line_id,

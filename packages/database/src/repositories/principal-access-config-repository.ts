@@ -19,6 +19,10 @@ import {
   lockActivePrincipalKeys,
   lockActiveProviderPools,
 } from "./principal-access-locks.js";
+import {
+  loadEditablePrincipalForAccess,
+  loadSingleRuleVersionIds,
+} from "./principal-access-editable.js";
 import { ensureSingleRule } from "./principal-single-rule.js";
 import { captureManualBaseline } from "./employee-model-rule-lock-context.js";
 import {
@@ -93,6 +97,9 @@ export class PrincipalAccessConfigRepository {
       .where("enterprise_id", "=", enterpriseId).where("id", "=", principalId)
       .executeTakeFirst();
     if (!principal) throw new PrincipalAccessConfigError("NOT_FOUND", "主体不存在");
+    if (principal.type === "PERSONAL") {
+      throw new PrincipalAccessConfigError("INVALID_STATE", "个人主体不由企业接入配置管理");
+    }
 
     const key = await this.db.selectFrom("principal_key")
       .select(["id", "key_prefix", "status", "created_at", "allowed_model_ids"])
@@ -125,7 +132,7 @@ export class PrincipalAccessConfigRepository {
       .execute();
 
     // 池来源判定：有 owner_principal_id 的单人规则版本 → MANAGED_SINGLE；否则批量。
-    const singleRuleVersionIds = await this.singleRuleVersionIds(enterpriseId, principalId);
+    const singleRuleVersionIds = await loadSingleRuleVersionIds(this.db, enterpriseId, principalId);
     const singleVersionSet = new Set(singleRuleVersionIds);
     const quotaByProvider = new Map<string, ReturnType<typeof principalAccessQuotaView>>();
     for (const row of principal.type === "EMPLOYEE"
@@ -194,30 +201,16 @@ export class PrincipalAccessConfigRepository {
     });
   }
 
-  private async singleRuleVersionIds(enterpriseId: string, principalId: string): Promise<string[]> {
-    const rows = await this.db.selectFrom("employee_model_rule_version")
-      .select("id")
-      .where("enterprise_id", "=", enterpriseId)
-      .where("owner_principal_id", "=", principalId)
-      .execute();
-    return rows.map((r) => r.id);
-  }
-
   /** PUT：单事务保存。详见模块头注释。 */
   async put(input: AccessConfigPutInput) {
     return this.db.transaction().execute(async (trx) => {
       // 1. 预校验：主体存在、ACTIVE、未归档、有 ACTIVE Key。
-      const principal = await trx.selectFrom("principal")
-        .select(["id", "type", "name", "status", "archived_at"])
-        .where("enterprise_id", "=", input.enterpriseId).where("id", "=", input.principalId)
-        .executeTakeFirst();
-      if (!principal) throw new PrincipalAccessConfigError("NOT_FOUND", "主体不存在");
-      const monthlyPolicy = principal.type === "EMPLOYEE"
-        ? await trx.selectFrom("enterprise").select("employee_quota_monthly_from")
-          .where("id", "=", input.enterpriseId).executeTakeFirst() : undefined;
-      if (principal.status !== "ACTIVE" || principal.archived_at !== null) {
-        throw new PrincipalAccessConfigError("INVALID_STATE", "主体已停用或归档，不能配置接入");
-      }
+      const { principal, monthlyPolicy } = await loadEditablePrincipalForAccess(
+        trx,
+        input.enterpriseId,
+        input.principalId,
+        (code, msg) => new PrincipalAccessConfigError(code, msg),
+      );
       const lockedKeys = await lockActivePrincipalKeys(trx, input.enterpriseId, [input.principalId]);
       if (!lockedKeys.has(input.principalId)) {
         throw new PrincipalAccessConfigError("INVALID_STATE", "主体尚无有效 Key");

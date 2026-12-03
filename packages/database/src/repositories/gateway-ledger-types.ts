@@ -20,7 +20,7 @@ export interface CreateRequestInput {
   id: string;
   enterprise_id: string;
   principal_id: string;
-  principal_key_id: string;
+  principal_key_id: string | null;
   idempotency_key?: string | null;
   client_request_id?: string | null;
   request_fingerprint?: string | null;

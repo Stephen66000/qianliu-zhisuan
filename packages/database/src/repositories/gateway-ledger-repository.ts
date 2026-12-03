@@ -95,22 +95,35 @@ export class GatewayLedgerRepository {
         client_identity_rule_version: input.client_identity_rule_version ?? "legacy",
         started_at: new Date(),
       })
-      .onConflict((oc) => oc
-        .columns(["principal_key_id", "idempotency_key"])
-        .where("idempotency_key", "is not", null)
-        .doNothing())
+      .onConflict((oc) => (
+        input.principal_key_id === null
+          ? oc
+            .columns(["enterprise_id", "principal_id", "idempotency_key"])
+            .where("principal_key_id", "is", null)
+            .where("idempotency_key", "is not", null)
+            .doNothing()
+          : oc
+            .columns(["principal_key_id", "idempotency_key"])
+            .where("idempotency_key", "is not", null)
+            .doNothing()
+      ))
       .returningAll()
       .executeTakeFirst();
     if (inserted) return { kind: "CREATED", request: inserted };
 
     // 只有显式业务幂等键才可能走到冲突分支；并发 INSERT 完成后 PostgreSQL
     // 已保证原行可见，不需要应用层锁或二次上游调用。
-    const existing = await this.db
+    let existingQuery = this.db
       .selectFrom("ai_request")
       .selectAll()
-      .where("principal_key_id", "=", input.principal_key_id)
-      .where("idempotency_key", "=", input.idempotency_key!)
-      .executeTakeFirstOrThrow();
+      .where("idempotency_key", "=", input.idempotency_key!);
+    existingQuery = input.principal_key_id === null
+      ? existingQuery
+        .where("enterprise_id", "=", input.enterprise_id)
+        .where("principal_id", "=", input.principal_id)
+        .where("principal_key_id", "is", null)
+      : existingQuery.where("principal_key_id", "=", input.principal_key_id);
+    const existing = await existingQuery.executeTakeFirstOrThrow();
     return existing.request_fingerprint === input.request_fingerprint
       ? { kind: "REPLAY", request: existing }
       : { kind: "CONFLICT", request: existing };

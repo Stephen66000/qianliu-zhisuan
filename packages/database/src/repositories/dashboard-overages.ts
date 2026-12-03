@@ -31,6 +31,7 @@ export async function listDashboardOverages(
     .where("principal.archived_at", "is", null)
     .where("quota_counter.overage_value", ">", 0n);
   if (monthlyActive) legacy = legacy.where("principal.type", "=", "PROJECT");
+  else legacy = legacy.where("principal.type", "in", ["EMPLOYEE", "PROJECT"]);
   const rows = await legacy
     .select([
       "principal.id as principal_id",

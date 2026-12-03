@@ -90,7 +90,7 @@ export interface OperatingBillProviderRow {
 export interface OperatingBillSubjectRow {
   principalId: string;
   principalName: string;
-  principalType: "EMPLOYEE" | "PROJECT";
+  principalType: "EMPLOYEE" | "PROJECT" | "PERSONAL";
   providers: string[];
   inputTokens: string;
   outputTokens: string;

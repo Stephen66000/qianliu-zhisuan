@@ -181,13 +181,15 @@ async function allocatePlanCostsByCalendarMonthTokens(
 ): Promise<{ subjects: OperatingBillSubjectRow[]; unallocatedCost: string }> {
   const { start, end } = operatingBillMonthRange(month);
   const [result, legacyResult] = await Promise.all([sql<{ subject_id: string; subject_name: string;
-    subject_type: "EMPLOYEE" | "PROJECT"; provider_resource_id: string; provider_name: string;
+    subject_type: "EMPLOYEE" | "PROJECT" | "PERSONAL"; provider_resource_id: string; provider_name: string;
     input_tokens: string; output_tokens: string; cache_tokens: string; reasoning_tokens: string;
     tokens: string; unknown_count: string; active_dates: string[]; request_ids: string[] }>`
     SELECT COALESCE(project.id, source.id)::text AS subject_id,
            COALESCE(project.name, source.name) AS subject_name,
            CASE WHEN project.id IS NOT NULL OR source.type='PROJECT'
-             THEN 'PROJECT' ELSE 'EMPLOYEE' END::text AS subject_type,
+             THEN 'PROJECT'
+             WHEN source.type='PERSONAL' THEN 'PERSONAL'
+             ELSE 'EMPLOYEE' END::text AS subject_type,
            line.provider_resource_id, provider.name AS provider_name,
            SUM(line.raw_input_tokens)::text AS input_tokens,
            SUM(line.raw_output_tokens)::text AS output_tokens,
@@ -211,7 +213,9 @@ async function allocatePlanCostsByCalendarMonthTokens(
      WHERE line.enterprise_id=${enterpriseId}::uuid AND line.resource_mode='CODING_PLAN'
        AND line.settled_at>=${start} AND line.settled_at<${end}
      GROUP BY COALESCE(project.id, source.id), COALESCE(project.name, source.name),
-       CASE WHEN project.id IS NOT NULL OR source.type='PROJECT' THEN 'PROJECT' ELSE 'EMPLOYEE' END,
+       CASE WHEN project.id IS NOT NULL OR source.type='PROJECT' THEN 'PROJECT'
+            WHEN source.type='PERSONAL' THEN 'PERSONAL'
+            ELSE 'EMPLOYEE' END,
        line.provider_resource_id, provider.name`.execute(db),
   sql<{ amount: string }>`SELECT COALESCE(SUM(-account_amount),0)::text AS amount
     FROM provider_finance_event WHERE enterprise_id=${enterpriseId}::uuid

@@ -28,5 +28,6 @@ export function currentDepartmentRulesCte(enterpriseId: string) {
       AND department.id=CASE WHEN subject.type='PROJECT' AND setting.id IS NOT NULL
         THEN saved_department.department_id ELSE COALESCE(saved_department.department_id,legacy_department.organization_unit_id) END
     WHERE subject.enterprise_id=${enterpriseId}::uuid
+      AND subject.type IN ('EMPLOYEE', 'PROJECT')
   )`;
 }

@@ -57,6 +57,7 @@ export interface PrincipalDeactivationResult {
 
 export interface PrincipalLifecycleAudit {
   adminUserId: string;
+  reason?: string;
 }
 
 export type PrincipalDeleteResult =
@@ -71,7 +72,7 @@ export type PrincipalDeleteResult =
     };
 
 interface PrincipalQueryOptions {
-  type?: "EMPLOYEE" | "PROJECT";
+  type?: "EMPLOYEE" | "PROJECT" | "PERSONAL";
   archived?: "exclude" | "only" | "all";
   status?: "ACTIVE" | "DISABLED";
   search?: string;
@@ -270,6 +271,8 @@ export class PrincipalRepository {
                 history_retained: true,
               }
             : {
+                principal_type: existing.type,
+                reason: audit.reason ?? null,
                 before: { status: existing.status },
                 after: { status: principal.status },
                 revoked_keys: Number(revokedKeys?.numUpdatedRows ?? 0),

@@ -19,7 +19,7 @@ export interface UsageQuery {
   principalId?: string;
   projectId?: string;
   /** 2.0 概览下钻时限定主体口径；不传时保持 1.0 全部明细语义。 */
-  subjectType?: "EMPLOYEE" | "PROJECT";
+  subjectType?: "EMPLOYEE" | "PROJECT" | "PERSONAL";
   clientId?: string;
   agentFamily?: string;
   providerId?: string;
@@ -171,6 +171,7 @@ export class UsageRepository {
       )`);
     }
     if (query.subjectType === "EMPLOYEE") conditions.push(sql`p.type = 'EMPLOYEE'`);
+    if (query.subjectType === "PERSONAL") conditions.push(sql`p.type = 'PERSONAL'`);
     if (query.subjectType === "PROJECT") {
       conditions.push(sql`(p.type = 'PROJECT' OR ${attributedProject} IS NOT NULL)`);
     }

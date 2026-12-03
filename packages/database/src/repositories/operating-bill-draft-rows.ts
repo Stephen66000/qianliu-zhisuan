@@ -16,7 +16,7 @@ export interface LedgerSourceRow {
 }
 
 export interface UsageFactRow {
-  principal_id: string; principal_name: string; principal_type: "EMPLOYEE" | "PROJECT";
+  principal_id: string; principal_name: string; principal_type: "EMPLOYEE" | "PROJECT" | "PERSONAL";
   provider_resource_id: string; provider_name: string; resource_mode: "API" | "CODING_PLAN";
   input_tokens: string; output_tokens: string; cache_tokens: string; reasoning_tokens: string;
   deducted_quota: string; api_cost: string | null; active_days: string; request_count: string;

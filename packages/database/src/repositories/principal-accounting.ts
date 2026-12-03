@@ -59,6 +59,9 @@ export async function readPrincipalAccounting(
       .execute(),
   ]);
   if (!principal) throw new PrincipalAccountingError("NOT_FOUND", "主体不存在");
+  if (principal.type === "PERSONAL") {
+    throw new PrincipalAccountingError("INVALID", "个人主体不参与企业部门或项目核算归属");
+  }
   const assignment = assignments.rows[0];
   const effective =
     principal.type === "EMPLOYEE"
@@ -113,6 +116,9 @@ export async function savePrincipalAccountingInTransaction(
     .executeTakeFirst();
   if (!principal || principal.archived_at)
     throw new PrincipalAccountingError("NOT_FOUND", "主体不存在或已归档");
+  if (principal.type === "PERSONAL") {
+    throw new PrincipalAccountingError("INVALID", "个人主体不参与企业部门或项目核算归属");
+  }
   const current = (
     await sql<Assignment>`SELECT * FROM principal_accounting_assignment WHERE enterprise_id=${input.enterpriseId}::uuid
     AND principal_id=${input.principalId}::uuid AND valid_until IS NULL FOR UPDATE`.execute(
