@@ -254,9 +254,10 @@ export type ResourceStatus =
   | "RATE_LIMITED"
   | "UNAVAILABLE";
 
-/** 主体类型（TRD §5.2）。 */
-export type PrincipalType = "EMPLOYEE" | "PROJECT";
+/** 主体类型（TRD §5.2；C1 扩展支持 Space 个人主体 PERSONAL）。 */
+export type PrincipalType = "EMPLOYEE" | "PROJECT" | "PERSONAL";
 
 /** W01 出口标记——防止空包导入失败。 */
 export const CONTRACTS_VERSION = "0.3.0" as const;
 export * from "./admin-permissions.js";
+export * from "./space-entitlements.js";

@@ -60,7 +60,7 @@ export interface EmployeeLoginTable {
 export interface PrincipalTable {
   id: Generated<string>;
   enterprise_id: string;
-  type: "EMPLOYEE" | "PROJECT";
+  type: "EMPLOYEE" | "PROJECT" | "PERSONAL";
   name: string;
   department_label: string | null;
   status: Generated<"ACTIVE" | "DISABLED">;

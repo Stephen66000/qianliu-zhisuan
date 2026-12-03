@@ -98,3 +98,5 @@ export * from "./employee-quota-types.js";
 export * from "./repositories/employee-quota-repository.js";
 
 export { MonthlyQuotaRequiresPoolConfigurationError } from "./repositories/grant-repository.js";
+
+export * from "./space/index.js";

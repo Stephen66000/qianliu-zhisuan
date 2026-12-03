@@ -62,6 +62,20 @@ import type {
   ProviderFinanceActivationAttemptTable, ProviderFinanceActivationQuiescenceTable,
   ProviderResourceFinanceStateTable,
 } from "./kysely-finance-activation-tables.js";
+import type {
+  SpaceAuthInvalidationBarrierTable,
+  SpaceCampaignPeriodCapTable,
+  SpaceCircuitBreakerTable,
+  SpaceEntitlementAdjustmentTable,
+  SpaceEntitlementClaimIdempotencyTable,
+  SpaceEntitlementPeriodTable,
+  SpaceGatewayIdempotencyTable,
+  SpaceOperatingBudgetPeriodTable,
+  SpacePrincipalBindingTable,
+  SpaceProviderIsolationPolicyTable,
+  SpaceRolloutAllowlistTable,
+  SpaceUsageAttemptTable,
+} from "./kysely-space-tables.js";
 
 export type * from "./kysely-operations-tables.js";
 export type * from "./employee-model-rule-types.js";
@@ -75,6 +89,7 @@ export type * from "./kysely-core-tables.js";
 export type * from "./kysely-resource-tables.js";
 export type * from "./kysely-ledger-tables.js";
 export type * from "./kysely-allocation-tables.js";
+export type * from "./kysely-space-tables.js";
 
 export interface Database {
   principal_quota_period: PrincipalQuotaPeriodTable;
@@ -147,6 +162,18 @@ export interface Database {
   project_allocation_scan_watermark: ProjectAllocationScanWatermarkTable;
   project_allocation_resource_residual: ProjectAllocationResourceResidualTable;
   operating_bill_project_allocation_ref: OperatingBillProjectAllocationRefTable;
+  space_principal_binding: SpacePrincipalBindingTable;
+  space_rollout_allowlist: SpaceRolloutAllowlistTable;
+  space_campaign_period_cap: SpaceCampaignPeriodCapTable;
+  space_entitlement_claim_idempotency: SpaceEntitlementClaimIdempotencyTable;
+  space_entitlement_period: SpaceEntitlementPeriodTable;
+  space_operating_budget_period: SpaceOperatingBudgetPeriodTable;
+  space_provider_isolation_policy: SpaceProviderIsolationPolicyTable;
+  space_gateway_idempotency: SpaceGatewayIdempotencyTable;
+  space_usage_attempt: SpaceUsageAttemptTable;
+  space_entitlement_adjustment: SpaceEntitlementAdjustmentTable;
+  space_circuit_breaker: SpaceCircuitBreakerTable;
+  space_auth_invalidation_barrier: SpaceAuthInvalidationBarrierTable;
 }
 
 export function createKysely(databaseUrl?: string): Kysely<Database> {

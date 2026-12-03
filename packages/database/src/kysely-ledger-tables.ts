@@ -13,7 +13,7 @@ export interface ModelRouteTable {
   archived_by_admin_id: string | null; created_at: Generated<Date>; updated_at: Generated<Date>;
 }
 export interface AiRequestTable {
-  id: string; enterprise_id: string; principal_id: string; principal_key_id: string;
+  id: string; enterprise_id: string; principal_id: string; principal_key_id: string | null;
   idempotency_key: string | null; client_request_id: string | null; request_fingerprint: string | null;
   protocol: string; unified_model: string; unified_model_id: Generated<string | null>; stream: Generated<boolean>;
   status: Generated<string>; client_id: string | null; agent_family: Generated<string>; agent_version: string | null;

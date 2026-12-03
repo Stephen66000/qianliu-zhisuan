@@ -185,6 +185,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 
 export const CONFIG_VERSION = "0.3.0" as const;
 
+export * from "./space.js";
+
 /** 企业微信 OpenAPI 基础域名统一权威常量 */
 export const WECOM_API_ORIGIN = "https://qyapi.weixin.qq.com";
 
