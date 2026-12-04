@@ -13,7 +13,7 @@
  */
 import type { Kysely, Transaction } from "kysely";
 import { sql } from "kysely";
-import type { Database } from "../kysely.js";
+import type { Database, SpaceDefaultAccessBrandState } from "../kysely.js";
 import { EmployeeModelRuleRepository } from "./employee-model-rule-repository.js";
 import {
   lockActivePrincipalKeys,
@@ -34,6 +34,11 @@ import { stableHash, stableProviderCodes } from "./principal-access-config-utils
 import { ensureCurrentQuotaPeriod } from "./employee-quota-repository.js";
 import { principalAccessQuotaView } from "./principal-access-quota-view.js";
 import { writePrincipalProviderPools, PrincipalAccessPoolBasisError } from "./principal-access-pool-writer.js";
+import {
+  ensureSpaceManagedPrincipalKey,
+  isIndividualQuotaPrincipalType,
+  resolveTemplateBrandKey,
+} from "./space-managed-key.js";
 
 export {
   computeAllowedModelIds,
@@ -97,14 +102,18 @@ export class PrincipalAccessConfigRepository {
       .where("enterprise_id", "=", enterpriseId).where("id", "=", principalId)
       .executeTakeFirst();
     if (!principal) throw new PrincipalAccessConfigError("NOT_FOUND", "主体不存在");
-    if (principal.type === "PERSONAL") {
-      throw new PrincipalAccessConfigError("INVALID_STATE", "个人主体不由企业接入配置管理");
-    }
 
-    const key = await this.db.selectFrom("principal_key")
+    let key = await this.db.selectFrom("principal_key")
       .select(["id", "key_prefix", "status", "created_at", "allowed_model_ids"])
       .where("enterprise_id", "=", enterpriseId).where("principal_id", "=", principalId)
       .where("status", "=", "ACTIVE").executeTakeFirst();
+    if (!key && principal.type === "PERSONAL" && principal.status === "ACTIVE" && principal.archived_at === null) {
+      await ensureSpaceManagedPrincipalKey(this.db, enterpriseId, principalId);
+      key = await this.db.selectFrom("principal_key")
+        .select(["id", "key_prefix", "status", "created_at", "allowed_model_ids"])
+        .where("enterprise_id", "=", enterpriseId).where("principal_id", "=", principalId)
+        .where("status", "=", "ACTIVE").executeTakeFirst();
+    }
 
     // 厂商目录（复用 029 catalog 的 models 部分语义，但按厂商分块）。
     const catalog = await this.ruleRepo.catalog(enterpriseId);
@@ -135,11 +144,21 @@ export class PrincipalAccessConfigRepository {
     const singleRuleVersionIds = await loadSingleRuleVersionIds(this.db, enterpriseId, principalId);
     const singleVersionSet = new Set(singleRuleVersionIds);
     const quotaByProvider = new Map<string, ReturnType<typeof principalAccessQuotaView>>();
-    for (const row of principal.type === "EMPLOYEE"
+    for (const row of isIndividualQuotaPrincipalType(principal.type)
       ? [...poolRows].sort((a, b) => a.provider.localeCompare(b.provider, "en")) : []) {
+      if (principal.type === "PERSONAL" && row.quota_basis !== "RAW_TOKEN") {
+        await this.db
+          .updateTable("principal_grant")
+          .set({ quota_basis: "RAW_TOKEN" })
+          .where("enterprise_id", "=", enterpriseId)
+          .where("id", "=", row.id)
+          .execute();
+      }
       const period = await ensureCurrentQuotaPeriod(this.db, { enterpriseId, principalId, provider: row.provider, now });
       quotaByProvider.set(row.provider, principalAccessQuotaView({
-        period, basis: row.quota_basis, timezone: enterprise.timezone,
+        period,
+        basis: principal.type === "PERSONAL" ? "RAW_TOKEN" : row.quota_basis,
+        timezone: enterprise.timezone,
         effectiveFrom: enterprise.employee_quota_monthly_from,
       }));
     }
@@ -193,7 +212,7 @@ export class PrincipalAccessConfigRepository {
       pools,
       disabledKeys: disabledSet,
       configuredModelIds: [
-        ...(key?.allowed_model_ids ?? []),
+        ...(Array.isArray(key?.allowed_model_ids) ? key.allowed_model_ids : []),
         ...configuredAssignments.map((row) => row.unified_model_id),
       ],
       manualPendingIds: manualPending.map((row) => row.unified_model_id),
@@ -211,7 +230,11 @@ export class PrincipalAccessConfigRepository {
         input.principalId,
         (code, msg) => new PrincipalAccessConfigError(code, msg),
       );
-      const lockedKeys = await lockActivePrincipalKeys(trx, input.enterpriseId, [input.principalId]);
+      let lockedKeys = await lockActivePrincipalKeys(trx, input.enterpriseId, [input.principalId]);
+      if (!lockedKeys.has(input.principalId) && principal.type === "PERSONAL") {
+        await ensureSpaceManagedPrincipalKey(trx, input.enterpriseId, input.principalId);
+        lockedKeys = await lockActivePrincipalKeys(trx, input.enterpriseId, [input.principalId]);
+      }
       if (!lockedKeys.has(input.principalId)) {
         throw new PrincipalAccessConfigError("INVALID_STATE", "主体尚无有效 Key");
       }
@@ -256,7 +279,7 @@ export class PrincipalAccessConfigRepository {
           .execute(),
       ]);
       const previouslyConfiguredModelIds = new Set([
-        ...(configuredKey?.allowed_model_ids ?? []),
+        ...(Array.isArray(configuredKey?.allowed_model_ids) ? configuredKey.allowed_model_ids : []),
         ...configuredAssignments.map((row) => row.unified_model_id),
       ]);
       const issues: Array<{ code: string; message: string; unified_model_id?: string; provider_code?: string }> = [];
@@ -264,7 +287,7 @@ export class PrincipalAccessConfigRepository {
         const providerModels = models.filter((m) => m.provider_code === pool.provider_code);
         const enabledModes = new Set(providerModels
           .filter((model) => pool.enabled_model_ids.includes(model.unified_model_id)).map((model) => model.mode));
-        if (monthlyPolicy?.employee_quota_monthly_from && enabledModes.size > 1) {
+        if (principal.type !== "PERSONAL" && monthlyPolicy?.employee_quota_monthly_from && enabledModes.size > 1) {
           issues.push({ code: "QUOTA_BASIS_CONFLICT", provider_code: pool.provider_code,
             message: `厂商 ${pool.provider_code} 同时包含 API 与套餐，月度额度计量基础须先明确` });
         }
@@ -314,7 +337,7 @@ export class PrincipalAccessConfigRepository {
       let written;
       try {
         written = await writePrincipalProviderPools(trx, input, currentByProvider, modelById,
-          singleRuleVersionId, monthlyPolicy?.employee_quota_monthly_from ?? null, principal.type === "EMPLOYEE");
+          singleRuleVersionId, monthlyPolicy?.employee_quota_monthly_from ?? null, isIndividualQuotaPrincipalType(principal.type), principal.type);
       } catch (error) {
         if (error instanceof PrincipalAccessPoolBasisError) throw new PrincipalAccessConfigError("NOT_READY", error.message);
         throw error;
@@ -336,6 +359,14 @@ export class PrincipalAccessConfigRepository {
 
       // 9. 重算白名单。
       await this.ruleRepo.refreshKeyModels(trx, input.enterpriseId, input.principalId);
+
+      // F4：仅将管理员本次保存/变更涉及的品牌标为 SKIPPED_ADMIN_CONFIGURED，保留其余 PENDING 品牌等待后续补偿。
+      await this.markPersonalAdminConfiguredIfPending(
+        trx,
+        principal.type,
+        input,
+        currentByProvider.keys(),
+      );
 
       // 10. 审计 + 幂等存档。
       const response = {
@@ -360,6 +391,53 @@ export class PrincipalAccessConfigRepository {
       }).execute();
       return response;
     });
+  }
+
+  /** F4：管理员人工保存 PERSONAL 配置后，仅将本次涉及的品牌记为 SKIPPED_ADMIN_CONFIGURED，不误伤 PENDING 品牌。 */
+  private async markPersonalAdminConfiguredIfPending(
+    trx: Transaction<Database>,
+    principalType: "EMPLOYEE" | "PROJECT" | "PERSONAL",
+    input: AccessConfigPutInput,
+    priorProviders: Iterable<string>,
+  ) {
+    if (principalType !== "PERSONAL" || input.idempotencyKey.startsWith("space-init:")) return;
+    const binding = await trx
+      .selectFrom("space_principal_binding")
+      .select(["default_access_init_status", "default_access_brand_states"])
+      .where("enterprise_id", "=", input.enterpriseId)
+      .where("principal_id", "=", input.principalId)
+      .executeTakeFirst();
+    if (!binding) return;
+
+    const nowTs = new Date();
+    const nowIso = nowTs.toISOString();
+    const currentStates =
+      binding.default_access_brand_states &&
+      typeof binding.default_access_brand_states === "object" &&
+      !Array.isArray(binding.default_access_brand_states)
+        ? { ...binding.default_access_brand_states }
+        : {};
+    for (const providerCode of [...input.pools.map((p) => p.provider_code), ...priorProviders]) {
+      const brandKey = resolveTemplateBrandKey(providerCode);
+      currentStates[brandKey] = {
+        status: "SKIPPED_ADMIN_CONFIGURED",
+        provider_code: providerCode,
+        updated_at: nowIso,
+        error: null,
+      };
+    }
+    await trx
+      .updateTable("space_principal_binding")
+      .set({
+        default_access_brand_states: JSON.stringify(currentStates) as unknown as Record<
+          string,
+          SpaceDefaultAccessBrandState
+        >,
+        updated_at: nowTs,
+      })
+      .where("enterprise_id", "=", input.enterpriseId)
+      .where("principal_id", "=", input.principalId)
+      .execute();
   }
 
   /** 锁 config_version 行并比对 expectedVersion，通过后自增（在事务内）。 */

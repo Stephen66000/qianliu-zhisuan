@@ -4,6 +4,8 @@ import type { AccessConfigPutInput } from "./principal-access-config-repository.
 import type { PrincipalAccessModelRow } from "./principal-access-read-model.js";
 import type { LockedPrincipalGrant } from "./principal-access-locks.js";
 import { recordEmployeeQuotaChange, assertCurrentQuotaBasis } from "./principal-access-quota-management.js";
+import { adjustEmployeeQuotaPeriod } from "./employee-quota-period-repository.js";
+import type { PrincipalTypeValue } from "./space-managed-key.js";
 
 export class PrincipalAccessPoolBasisError extends Error {}
 
@@ -13,7 +15,9 @@ export async function writePrincipalProviderPools(
   currentByProvider: Map<string, LockedPrincipalGrant>,
   modelById: Map<string, PrincipalAccessModelRow>,
   singleRuleVersionId: string, monthlyFrom: Date | null, isEmployee: boolean,
+  principalType?: PrincipalTypeValue,
 ) {
+const isPersonal = principalType === "PERSONAL";
 const requestedProviders = new Set(input.pools.filter((p) => p.enabled_model_ids.length > 0).map((p) => p.provider_code));
 const changes: { pools_added: string[]; pools_updated: string[]; pools_closed: string[] } = {
   pools_added: [], pools_updated: [], pools_closed: [],
@@ -39,19 +43,24 @@ for (const pool of input.pools) {
   if (pool.enabled_model_ids.length === 0) continue;
   const existing = currentByProvider.get(pool.provider_code);
   const modes = new Set(pool.enabled_model_ids.map((id) => modelById.get(id)!.mode));
-  const basis = modes.size === 1 ? (modes.has("API") ? "RAW_TOKEN" as const : "PLAN_QUOTA" as const) : null;
-  if (monthlyFrom) await assertCurrentQuotaBasis(trx, {
+  // R5：PERSONAL 主体权益计量口径始终为 RAW_TOKEN（输入+输出合计），不随资源模式变为 PLAN_QUOTA。
+  const basis = isPersonal
+    ? ("RAW_TOKEN" as const)
+    : modes.size === 1
+      ? (modes.has("API") ? "RAW_TOKEN" as const : "PLAN_QUOTA" as const)
+      : null;
+  if (!isPersonal && monthlyFrom) await assertCurrentQuotaBasis(trx, {
     enterpriseId: input.enterpriseId, principalId: input.principalId, provider: pool.provider_code, basis,
     basisError: (message) => new PrincipalAccessPoolBasisError(message),
   });
-  if (monthlyFrom && existing?.quota_basis && basis !== existing.quota_basis) {
+  if (!isPersonal && monthlyFrom && existing?.quota_basis && basis !== existing.quota_basis) {
     throw new PrincipalAccessPoolBasisError(`厂商 ${pool.provider_code} 的月度额度基础已确定，不能直接改为另一种计量方式`);
   }
   if (existing) {
     await trx.updateTable("principal_grant").set({
       quota_value: pool.quota_value, allow_overage: pool.allow_overage,
       valid_until: pool.valid_until,
-      quota_basis: isEmployee ? basis : undefined,
+      quota_basis: isPersonal ? "RAW_TOKEN" : isEmployee ? basis : undefined,
       authorization_rule_version_id: singleRuleVersionId,
       version: sql`version + 1`, updated_at: new Date(),
     }).where("id", "=", existing.id).execute();
@@ -66,7 +75,7 @@ for (const pool of input.pools) {
       enterprise_id: input.enterpriseId, principal_id: input.principalId,
       provider: pool.provider_code, model_alias: "*", pool_model_alias: "*",
       quota_unit: "TOKEN", quota_value: pool.quota_value, allow_overage: pool.allow_overage,
-      quota_basis: isEmployee ? basis : undefined,
+      quota_basis: isPersonal ? "RAW_TOKEN" : isEmployee ? basis : undefined,
       valid_until: pool.valid_until, status: "ACTIVE",
       authorization_rule_version_id: singleRuleVersionId,
     }).returning("id").executeTakeFirstOrThrow();
@@ -76,6 +85,13 @@ for (const pool of input.pools) {
     await recordEmployeeQuotaChange(trx, {
       enterpriseId: input.enterpriseId, principalId: input.principalId,
       provider: pool.provider_code, grantId: grant.id, adminUserId: input.adminUserId, action: "SET", before: null,
+    });
+  }
+  if (isPersonal && !monthlyFrom) {
+    await adjustEmployeeQuotaPeriod(trx, {
+      enterpriseId: input.enterpriseId,
+      principalId: input.principalId,
+      provider: pool.provider_code,
     });
   }
 }

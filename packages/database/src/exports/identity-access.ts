@@ -79,6 +79,21 @@ export {
 } from "../repositories/key-repository.js";
 
 export {
+  isIndividualQuotaPrincipalType,
+  ensureSpaceManagedPrincipalKey,
+  applyDefaultSpaceAccessTemplate,
+  resolveTemplateBrandKey,
+  type ApplyDefaultSpaceAccessResult,
+  type DefaultSpacePoolTemplateEntry,
+  type PrincipalTypeValue,
+} from "../repositories/space-managed-key.js";
+
+export {
+  ensurePersonalDefaultAccessPg,
+  type EnsurePersonalDefaultAccessResult,
+} from "../space/postgres-admin.js";
+
+export {
   GrantRepository,
   GrantNotArchivableError,
   type PrincipalGrant,

@@ -1,6 +1,9 @@
+import type { Kysely } from "kysely";
 import type { Outcome } from "@qianliu/contracts";
 import {
+  settlePersonalPoolBudgetPg,
   type CreateUsageLedgerLineInput,
+  type Database,
   summarizeLedgerUsageQuality,
   type FinalizeRejectedAttemptSettlementInput,
   type GatewayLedgerRepository,
@@ -12,11 +15,13 @@ import { computeBillingFromRule, type BillingOutcome } from "./billing.js";
 import { summarizePricingEvidence } from "./pricing-evidence.js";
 
 export interface PersistAttemptUsageEvidenceInput {
+  db?: Kysely<Database>;
   ledgerRepo: GatewayLedgerRepository;
   outcome: Outcome;
   requestId: string;
   enterpriseId: string;
   principalId: string;
+  principalType?: "EMPLOYEE" | "PROJECT" | "PERSONAL";
   attemptId: string;
   attemptNo: number;
   attemptStartedAt: number;
@@ -25,6 +30,7 @@ export interface PersistAttemptUsageEvidenceInput {
   upstreamModel: string;
   billingRule: BillingRule;
   monthlyAccounting?: { grantId: string; periodId: string; usageId: string; reservedEstimate: bigint; leaseId: string | null; attemptResult: PersistAttemptUsageAccountingInput["attempt_result"] };
+  spaceBudgetReservationId?: string | null;
   onPersistedQuotaUsage?: (usage: { raw: bigint; quality: string }) => void;
 }
 
@@ -33,6 +39,7 @@ export interface FinalizeRejectedAttemptInput {
   requestId: string;
   enterpriseId: string;
   principalId: string;
+  principalType?: "EMPLOYEE" | "PROJECT" | "PERSONAL";
   attemptId: string;
   attemptNo: number;
   resourceId: string;
@@ -70,14 +77,14 @@ export interface FinalizeFailedRequestFromPersistedFactsInput {
  * UNKNOWN_COST，不得猜测为 0。确认未访问上游的 Attempt 由下方预上游 helper
  * 冻结为明确的零消费事实。
  */
-export async function persistAttemptUsageEvidence(
+function buildPersistedAttemptEvidence(
   input: PersistAttemptUsageEvidenceInput,
-): Promise<bigint | null> {
-  const usage = input.outcome.usage;
-  const billing = await resolveBilling(input, usage);
+  usage: Outcome["usage"],
+  billing: BillingOutcome,
+): CreateUsageLedgerLineInput {
   const pricedApi = input.resourceMode === "API" && billing.apiCost !== null
     && (billing.currency === "CNY" || billing.currency === "USD");
-  const evidence: CreateUsageLedgerLineInput = {
+  return {
     usage: {
       ai_request_id: input.requestId,
       enterprise_id: input.enterpriseId,
@@ -116,12 +123,23 @@ export async function persistAttemptUsageEvidence(
         deductedQuota: billing.deductedQuota, usageQuality: usage.quality } : null,
     },
   };
+}
+
+export async function persistAttemptUsageEvidence(
+  input: PersistAttemptUsageEvidenceInput,
+): Promise<bigint | null> {
+  const usage = input.outcome.usage;
+  const billing = await resolveBilling(input, usage);
+  const evidence = buildPersistedAttemptEvidence(input, usage, billing);
   const monthly = input.monthlyAccounting;
-  const actual = input.resourceMode === "API" ? BigInt(usage.input) + BigInt(usage.output)
+  const isPersonal = input.principalType === "PERSONAL";
+  // R5：PERSONAL 个人月度配额实扣始终按 input + output 原始 Token 计算；上游 ledger_line.deducted_quota 与 api_cost 仍按 billingRule 独立结算。
+  const actual = isPersonal || input.resourceMode === "API"
+    ? BigInt(usage.input) + BigInt(usage.output)
     : BigInt(billing.deductedQuota ?? 0);
   const unknown = usage.quality === "UNKNOWN"
     || (!hasMeasuredTokens(input.outcome) && usage.quality !== "PROVIDER_REPORTED")
-    || (input.resourceMode === "CODING_PLAN" && billing.deductedQuota === null);
+    || (!isPersonal && input.resourceMode === "CODING_PLAN" && billing.deductedQuota === null);
   const settlement = monthly
     ? await input.ledgerRepo.persistAttemptUsageAccountingIfAbsent({ ...evidence,
       attempt_result: monthly.attemptResult,
@@ -131,12 +149,22 @@ export async function persistAttemptUsageEvidence(
       release_lease_ids: monthly.leaseId ? [monthly.leaseId] : [],
     })
     : await input.ledgerRepo.createUsageAndLedgerLineIfAbsent(evidence);
-  input.onPersistedQuotaUsage?.({
-    raw: BigInt(settlement.line.raw_input_tokens) + BigInt(settlement.line.raw_output_tokens),
-    quality: settlement.line.usage_quality === "UNKNOWN"
-      || (BigInt(settlement.line.raw_input_tokens) + BigInt(settlement.line.raw_output_tokens) === 0n
-        && settlement.line.usage_quality !== "PROVIDER_REPORTED") ? "UNKNOWN" : settlement.line.usage_quality,
-  });
+  if (input.spaceBudgetReservationId && input.db) {
+    await settlePersonalPoolBudgetPg(input.db, {
+      reservationId: input.spaceBudgetReservationId,
+      outcome: unknown ? "UNKNOWN_HELD" : "SETTLED",
+      upstreamAttemptId: input.attemptId,
+    });
+  }
+  if (input.onPersistedQuotaUsage) {
+    const persistedRaw = BigInt(settlement.line.raw_input_tokens) + BigInt(settlement.line.raw_output_tokens);
+    const persistedUnknown = settlement.line.usage_quality === "UNKNOWN"
+      || (persistedRaw === 0n && settlement.line.usage_quality !== "PROVIDER_REPORTED");
+    input.onPersistedQuotaUsage({
+      raw: persistedRaw,
+      quality: persistedUnknown ? "UNKNOWN" : settlement.line.usage_quality,
+    });
+  }
   return settlement.line.deducted_quota === null
     ? null
     : BigInt(settlement.line.deducted_quota);

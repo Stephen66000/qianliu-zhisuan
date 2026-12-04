@@ -13,7 +13,13 @@ import {
   computeServiceStatus,
 } from "./snapshot-builder.js";
 import { loadSnapshotsForPrincipalPg } from "./postgres-accounting-mappers.js";
-import { findPrincipalByAccountPg } from "./postgres-admin.js";
+import { ensurePersonalDefaultAccessPg, findPrincipalByAccountPg } from "./postgres-admin.js";
+import {
+  claimMonthlyEntitlementsUnifiedPg,
+  getEntitlementsSnapshotUnifiedPg,
+  isSpaceUnifiedPrincipalMode,
+  type SpaceDefaultAccessCompensator,
+} from "./postgres-unified-entitlements.js";
 import type { SpaceStoreBrandSnapshot, SpaceStoreOpenClaimConfig } from "./types.js";
 
 export async function getEntitlementsSnapshotPg(
@@ -26,9 +32,13 @@ export async function getEntitlementsSnapshotPg(
     openConfig: SpaceStoreOpenClaimConfig;
     poolBudgetReady: boolean;
     estimatedWriteoffEnabled?: boolean;
+    unifiedPrincipalMode?: boolean;
     now?: Date;
   },
 ) {
+  if (isSpaceUnifiedPrincipalMode(input.unifiedPrincipalMode)) {
+    return getEntitlementsSnapshotUnifiedPg(db, input);
+  }
   const now = input.now ?? new Date();
   const currentMonth = resolveSpaceMonth(now).periodMonth;
   const targetMonth = input.periodMonth ?? currentMonth;
@@ -112,9 +122,17 @@ export async function claimMonthlyEntitlementsPg(
     openConfig: SpaceStoreOpenClaimConfig;
     poolBudgetReady: boolean;
     estimatedWriteoffEnabled?: boolean;
+    unifiedPrincipalMode?: boolean;
+    compensateAccess?: SpaceDefaultAccessCompensator;
     now?: Date;
   },
 ) {
+  if (isSpaceUnifiedPrincipalMode(input.unifiedPrincipalMode)) {
+    return claimMonthlyEntitlementsUnifiedPg(db, {
+      ...input,
+      compensateAccess: input.compensateAccess ?? ensurePersonalDefaultAccessPg,
+    });
+  }
   const now = input.now ?? new Date();
   if (!SPACE_IDEMPOTENCY_REGEX.test(input.idempotencyKey)) {
     throw new SpaceDomainError(400, "IDEMPOTENCY_KEY_MISSING", "缺少或格式非法的 idempotency_key");

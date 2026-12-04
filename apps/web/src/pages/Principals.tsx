@@ -25,7 +25,6 @@ import { EmployeeModelRulesPage } from "./EmployeeModelRules";
 import { PrincipalCreateForm } from "../components/principals/PrincipalCreateForm";
 import { PrincipalAccountingPanel } from "../components/principals/PrincipalAccountingPanel";
 import { PrincipalAccessPanel } from "../components/principals/PrincipalAccessPanel";
-import { SpacePersonalEntitlementsPanel } from "../components/principals/SpacePersonalEntitlementsPanel";
 import {
   resolvePrincipalTab,
   TYPE_LABEL,
@@ -49,14 +48,21 @@ export function PrincipalsPage() {
     else next.set("tab", tab);
     setSearchParams(next);
     setActiveTab(tab);
+    setSelected(null);
+    setEditTarget(null);
+    setAccountingTarget(null);
+    setDisableTarget(null);
+    setCleanupTarget(null);
+    setShowCreate(false);
   };
   const [principalScope, setPrincipalScope] = useState<"active" | "disabled" | "archived">("active");
-  const [typeFilter, setTypeFilter] = useState<"ALL" | "EMPLOYEE" | "PROJECT" | "PERSONAL">("ALL");
+  const [typeFilter, setTypeFilter] = useState<"ALL" | "EMPLOYEE" | "PROJECT">("ALL");
   const scopeStatus =
     principalScope === "active" ? "ACTIVE" : principalScope === "disabled" ? "DISABLED" : undefined;
   const scopeArchived = principalScope === "archived" ? "only" : "exclude";
+  const isAgentAccessTab = activeTab === "agent-access";
   const extraTypeArgs: ["EMPLOYEE" | "PROJECT" | "PERSONAL"] | [] =
-    typeFilter === "ALL" ? [] : [typeFilter];
+    isAgentAccessTab ? ["PERSONAL"] : typeFilter === "ALL" ? [] : [typeFilter];
   const query = usePrincipals(scopeArchived, scopeStatus, ...extraTypeArgs);
   useRedirectOnUnauthorized(query.error);
   const queryClient = useQueryClient();
@@ -64,7 +70,6 @@ export function PrincipalsPage() {
   const [showCreate, setShowCreate] = useState(false);
   const [disableTarget, setDisableTarget] = useState<Principal | null>(null);
   const [selected, setSelected] = useState<Principal | null>(null);
-  const [spaceTarget, setSpaceTarget] = useState<Principal | null>(null);
   const [editTarget, setEditTarget] = useState<Principal | null>(null);
   const [accountingTarget, setAccountingTarget] = useState<Principal | null>(null);
   const [editName, setEditName] = useState("");
@@ -130,7 +135,10 @@ export function PrincipalsPage() {
   });
 
 
-  const principals = query.data?.principals ?? [];
+  const rawPrincipals = query.data?.principals ?? [];
+  const principals = isAgentAccessTab
+    ? rawPrincipals
+    : rawPrincipals.filter((p) => p.type !== "PERSONAL");
 
   return (
     <PageShell
@@ -138,6 +146,7 @@ export function PrincipalsPage() {
     >
       <div className="mb-4 flex gap-2 border-b border-ql-border">
         <button className={`border-b-2 px-4 py-2 text-[13px] ${activeTab === "principals" ? "border-ql-action text-ql-action" : "border-transparent text-ql-fg-secondary"}`} onClick={() => selectTab("principals")} type="button">使用主体</button>
+        <button className={`border-b-2 px-4 py-2 text-[13px] ${activeTab === "agent-access" ? "border-ql-action text-ql-action" : "border-transparent text-ql-fg-secondary"}`} onClick={() => selectTab("agent-access")} type="button">仟流 Agent 接入</button>
         {featureFlags.FEATURE_DIRECTORY_IMPORT ? (
           <button className={`border-b-2 px-4 py-2 text-[13px] ${activeTab === "directory" ? "border-ql-action text-ql-action" : "border-transparent text-ql-fg-secondary"}`} onClick={() => selectTab("directory")} type="button">组织通讯录</button>
         ) : null}
@@ -165,23 +174,25 @@ export function PrincipalsPage() {
             <option value="archived">归档</option>
           </select>
         </label>
+        {isAgentAccessTab ? null : (
         <label className="flex items-center gap-2 text-[13px] text-ql-fg-secondary">
           主体类型
           <select
             aria-label="主体类型"
             className={`${INPUT_CLASS} h-9 w-auto`}
             onChange={(event) =>
-              setTypeFilter(event.target.value as "ALL" | "EMPLOYEE" | "PROJECT" | "PERSONAL")
+              setTypeFilter(event.target.value as "ALL" | "EMPLOYEE" | "PROJECT")
             }
             value={typeFilter}
           >
             <option value="ALL">全部类型</option>
             <option value="EMPLOYEE">员工主体</option>
             <option value="PROJECT">项目主体</option>
-            <option value="PERSONAL">Space 个人</option>
           </select>
         </label>
+        )}
         </div>
+        {isAgentAccessTab ? null : (
         <Button
           variant="primary"
           onClick={() => setShowCreate((v) => !v)}
@@ -190,16 +201,21 @@ export function PrincipalsPage() {
           <Plus aria-hidden className="h-4 w-4" />
           新建主体
         </Button>
+        )}
       </div>
 
-          {showCreate ? (
+          {showCreate && !isAgentAccessTab ? (
             <PrincipalCreateForm onClose={() => setShowCreate(false)} />
           ) : null}
 
           <QueryGate
-        emptyDescription="尚未创建使用主体，也未生成主体 Key。点击右上角「新建主体」创建员工或项目。"
+        emptyDescription={
+          isAgentAccessTab
+            ? "用户在仟流 Agent 桌面端完成 Space 登录后将自动出现在此板块，可直接使用「接入配置」分配模型与额度。"
+            : "尚未创建使用主体，也未生成主体 Key。点击右上角「新建主体」创建员工或项目。"
+        }
         emptyIcon={Users}
-        emptyTitle="尚未创建使用主体"
+        emptyTitle={isAgentAccessTab ? "暂无仟流 Agent 接入人员" : "尚未创建使用主体"}
         error={query.error}
         isEmpty={principals.length === 0}
         isLoading={query.isLoading}
@@ -277,22 +293,13 @@ export function PrincipalsPage() {
                               成员与归集
                             </Link>
                           ) : null}
-                          {p.type === "PERSONAL" ? (
-                            <Button variant="ghost" size="sm"
-                              onClick={() => setSpaceTarget(spaceTarget?.id === p.id ? null : p)}
-                              type="button"
-                            >
-                              {spaceTarget?.id === p.id ? "收起用量" : "个人用量"}
-                            </Button>
-                          ) : (
-                            <Button variant="ghost" size="sm"
-                              onClick={() => setSelected(selected?.id === p.id ? null : p)}
-                              type="button"
-                            >
-                              {selected?.id === p.id ? "收起配置" : "接入配置"}
-                            </Button>
-                          )}
-                          {p.type !== "PERSONAL" && !p.archived_at ? (
+                          <Button variant="ghost" size="sm"
+                            onClick={() => setSelected(selected?.id === p.id ? null : p)}
+                            type="button"
+                          >
+                            {selected?.id === p.id ? "收起配置" : "接入配置"}
+                          </Button>
+                          {!p.archived_at ? (
                             <Button variant="ghost" size="sm"
                               onClick={() => {
                                 setEditTarget(p);
@@ -320,7 +327,7 @@ export function PrincipalsPage() {
                           重新启用
                         </Button>
                       ) : null}
-                          {p.type !== "PERSONAL" && !p.archived_at ? (
+                          {!p.archived_at ? (
                         <Button variant="ghost" size="sm" data-write-action
                           disabled={previewMutation.isPending}
                           onClick={() => previewMutation.mutate(p)}
@@ -348,17 +355,12 @@ export function PrincipalsPage() {
           {selected ? (
             <PrincipalAccessPanel key={selected.id} principal={selected} />
           ) : null}
-          {spaceTarget ? (
-            <SpacePersonalEntitlementsPanel key={spaceTarget.id} principal={spaceTarget} />
-          ) : null}
 
           <ConfirmDialog
         danger
         confirmLabel="确认停用"
         impact={
-          disableTarget?.type === "PERSONAL"
-            ? `停用后「${disableTarget.name}」将无法领取或发起个人模型调用，在途请求仍继续结算。恢复后不增发额度，也不复活已撤销设备。`
-            : `停用后「${disableTarget?.name}」将无法调用任何模型，其全部有效 Key 将被同步撤销。该操作可通过重新启用恢复。`
+          `停用后「${disableTarget?.name}」将无法调用任何模型，其全部有效凭证将被同步撤销。该操作可通过重新启用恢复。`
         }
         loading={disableMutation.isPending}
         onCancel={() => setDisableTarget(null)}

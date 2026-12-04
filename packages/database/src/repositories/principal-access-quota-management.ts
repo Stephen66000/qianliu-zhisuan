@@ -2,6 +2,7 @@ import type { Kysely } from "kysely";
 import type { Database } from "../kysely.js";
 import { adjustEmployeeQuotaPeriod } from "./employee-quota-repository.js";
 import type { EmployeeQuotaBasis } from "../employee-quota-types.js";
+import { isIndividualQuotaPrincipalType } from "./space-managed-key.js";
 
 export interface QuotaGrantBefore {
   quota_value: bigint;
@@ -62,7 +63,7 @@ export async function recordEmployeeQuotaChange(db: Kysely<Database>, input: {
   if (!enterprise.employee_quota_monthly_from) return;
   const principal = await db.selectFrom("principal").select("type")
     .where("id", "=", input.principalId).where("enterprise_id", "=", input.enterpriseId).executeTakeFirstOrThrow();
-  if (principal.type !== "EMPLOYEE") return;
+  if (!isIndividualQuotaPrincipalType(principal.type)) return;
   const now = input.now ?? new Date();
   const period = await adjustEmployeeQuotaPeriod(db, { ...input, now });
   const grant = await db.selectFrom("principal_grant").select([

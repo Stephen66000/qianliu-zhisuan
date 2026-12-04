@@ -1,5 +1,6 @@
 import type { Kysely, Transaction } from "kysely";
 import type { Database } from "../kysely.js";
+import { isIndividualQuotaPrincipalType } from "./space-managed-key.js";
 
 export interface EditablePrincipalLoaded {
   principal: {
@@ -23,11 +24,10 @@ export async function loadEditablePrincipalForAccess(
     .where("enterprise_id", "=", enterpriseId).where("id", "=", principalId)
     .executeTakeFirst();
   if (!principal) throw makeError("NOT_FOUND", "主体不存在");
-  if (principal.type === "PERSONAL") throw makeError("INVALID_STATE", "个人主体不由企业接入配置管理");
   if (principal.status !== "ACTIVE" || principal.archived_at !== null) {
     throw makeError("INVALID_STATE", "主体已停用或归档，不能配置接入");
   }
-  const monthlyPolicy = principal.type === "EMPLOYEE"
+  const monthlyPolicy = isIndividualQuotaPrincipalType(principal.type)
     ? await trx.selectFrom("enterprise").select("employee_quota_monthly_from")
       .where("id", "=", enterpriseId).executeTakeFirst()
     : undefined;

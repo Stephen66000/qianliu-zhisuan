@@ -11,7 +11,22 @@ import type { Database } from "@qianliu/database";
 import { digestApiKey } from "@qianliu/provider-adapters";
 import { ipMatchesAllowlist } from "@qianliu/domain";
 import { fromClassification } from "../plugins/error-envelope.js";
+import type { SpaceConfig, SpacePoolBudgetConfig } from "@qianliu/config";
 import { ERROR_CLASSIFICATION } from "@qianliu/domain";
+
+export interface SpacePrincipalContext {
+  issuer: string;
+  accountId: string;
+  deviceSessionId: string;
+  /** 实时读取个人消费总开关状态（允许配置热更新在 dispatch 阶段即时拦截）。 */
+  readonly spaceConsumptionEnabled: boolean;
+  /** 实时读取个人运营总盘预算配置（null 时必须拒绝个人调用）。 */
+  readonly poolBudget: SpacePoolBudgetConfig | null;
+  /** 实时读取最新 SpaceConfig。 */
+  getConfig: () => SpaceConfig;
+  /** Attempt 实际发出上游前复核 OAuth 撤权（含 >15s 窗口）与消费总开关。 */
+  verifyDispatch: (now: Date) => Promise<void>;
+}
 
 export interface PrincipalAuthResult {
   principalId: string;
@@ -27,6 +42,10 @@ export interface PrincipalAuthResult {
   quotaLimit: bigint | null;
   /** Key 级最大并发请求数；null=不限制，0=禁止调用。 */
   concurrencyLimit: number | null;
+  /** 主体类型；默认企业 Key 鉴权可省略，Space 统一鉴权注入 "PERSONAL"。 */
+  principalType?: "EMPLOYEE" | "PROJECT" | "PERSONAL";
+  /** Space 个人接入上下文（仅 `PERSONAL` 统一入口注入）。 */
+  spaceContext?: SpacePrincipalContext;
 }
 
 declare module "fastify" {
@@ -62,6 +81,7 @@ export function createPrincipalAuth(db: Kysely<Database>, pepper: string) {
         "principal_key.id as key_id",
         "principal_key.principal_id as principal_id",
         "principal.enterprise_id as enterprise_id",
+        "principal.type as principal_type",
         "principal.status as principal_status",
         "principal_key.status as key_status",
         "principal_key.expires_at as expires_at",
@@ -116,12 +136,13 @@ export function createPrincipalAuth(db: Kysely<Database>, pepper: string) {
       principalId: row.principal_id,
       enterpriseId: row.enterprise_id,
       keyId: row.key_id,
-      // 防御滚动升级或异常历史数据：NULL 也必须 fail-closed，绝不解释为“全部模型”。
-      allowedModelIds: row.allowed_model_ids ?? [],
+      // 防御滚动升级或异常历史数据：NULL 或非数组也必须 fail-closed，绝不解释为“全部模型”。
+      allowedModelIds: Array.isArray(row.allowed_model_ids) ? row.allowed_model_ids : [],
       authorizedModelId: null,
       ipAllowlist: row.ip_allowlist,
       quotaLimit: row.quota_limit === null ? null : BigInt(row.quota_limit),
       concurrencyLimit: row.concurrency_limit,
+      ...(row.principal_type ? { principalType: row.principal_type } : {}),
     };
   };
 }

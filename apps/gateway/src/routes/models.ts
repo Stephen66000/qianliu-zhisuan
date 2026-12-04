@@ -13,9 +13,21 @@ import { listCurrentAuthorizedModels } from "../auth/current-model-authorization
 /** preHandler 类型：从 principal-auth 注入。 */
 export type AuthHandler = (req: FastifyRequest, reply: FastifyReply) => Promise<void>;
 
-export function registerModelsRoute(app: FastifyInstance, db: Kysely<Database>, auth: AuthHandler): void {
+export interface RegisterModelsRouteOptions {
+  path?: string;
+  includeCatalogMeta?: boolean;
+}
+
+export function registerModelsRoute(
+  app: FastifyInstance,
+  db: Kysely<Database>,
+  auth: AuthHandler,
+  options?: RegisterModelsRouteOptions,
+): void {
+  const path = options?.path ?? "/v1/models";
+  const includeCatalogMeta = options?.includeCatalogMeta === true;
   app.get<{ Querystring: { client_version?: string } }>(
-    "/v1/models",
+    path,
     { preHandler: [auth] },
     async (req): Promise<ListModelsResponse | { models: Array<Record<string, unknown>> }> => {
     const now = new Date();
@@ -39,6 +51,7 @@ export function registerModelsRoute(app: FastifyInstance, db: Kysely<Database>, 
         id: m.alias,
         object: "model" as const,
         owned_by: "qianliu",
+        ...(includeCatalogMeta ? { display_name: m.display_name } : {}),
       })),
     };
     },

@@ -6,6 +6,7 @@ import {
   currentScope,
   activePool,
   ensureCurrentQuotaPeriod,
+  syncLegacySpaceEntitlementsForPeriod,
   type EmployeeQuotaScope,
 } from "./employee-quota-period-repository.js";
 import {
@@ -17,6 +18,9 @@ export {
   ensureCurrentQuotaPeriod,
   adjustEmployeeQuotaPeriod,
   employeeQuotaPeriodSnapshot,
+  syncLegacySpaceEntitlementsForPeriod,
+  getPersonalQuotaAvailabilityPg,
+  type PersonalQuotaAvailability,
   type EmployeeQuotaScope,
 } from "./employee-quota-period-repository.js";
 export {
@@ -99,7 +103,7 @@ export class EmployeeQuotaRepository {
         .where("request_id", "=", input.requestId)
         .where("attempt_no", "=", input.attemptNo)
         .executeTakeFirst();
-      const period = existing
+      let period = existing
         ? await trx
             .selectFrom("principal_quota_period")
             .selectAll()
@@ -108,6 +112,18 @@ export class EmployeeQuotaRepository {
             .forUpdate()
             .executeTakeFirstOrThrow()
         : await ensureCurrentQuotaPeriod(trx, input);
+      let legacyActiveReserved = 0n;
+      if (period && scope.principal.type === "PERSONAL") {
+        const synced = await syncLegacySpaceEntitlementsForPeriod(trx, {
+          enterpriseId: input.enterpriseId,
+          principalId: input.principalId,
+          provider: input.provider,
+          period,
+          now: scope.now,
+        });
+        period = synced.period;
+        legacyActiveReserved = synced.legacyActiveReservedTokens;
+      }
       const disabled = await trx
         .selectFrom("principal_provider_disabled_model")
         .innerJoin(
@@ -151,7 +167,8 @@ export class EmployeeQuotaRepository {
           quotaValue: BigInt(period.limit_value),
           usedValue:
             BigInt(period.used_value) +
-            BigInt(period.reserved_value) -
+            BigInt(period.reserved_value) +
+            legacyActiveReserved -
             BigInt(existing.estimate),
           estimatedCost: input.estimatedCost,
           allowOverage: grant.allow_overage,
@@ -175,7 +192,7 @@ export class EmployeeQuotaRepository {
         validFrom: null,
         validUntil: null,
         quotaValue: BigInt(period.limit_value),
-        usedValue: BigInt(period.used_value) + BigInt(period.reserved_value),
+        usedValue: BigInt(period.used_value) + BigInt(period.reserved_value) + legacyActiveReserved,
         estimatedCost: input.estimatedCost,
         allowOverage: grant.allow_overage,
         now: +scope.now,

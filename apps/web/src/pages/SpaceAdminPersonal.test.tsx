@@ -152,7 +152,17 @@ function spaceData(): SpaceAdminEntitlementsResponse {
   };
 }
 
-describe("12.3 智算管理端 PERSONAL 主体筛选、两品牌权威用量与停用恢复", () => {
+vi.mock("../components/principals/PrincipalAccessConfigPanel", () => ({
+  PrincipalAccessConfigPanel: ({ principalId }: { principalId: string }) => (
+    <div data-testid={`mock-access-config-${principalId}`}>原生接入配置面板</div>
+  ),
+}));
+
+vi.mock("../components/principals/AgentUsagePanel", () => ({
+  AgentUsagePanel: () => <div data-testid="mock-agent-usage">用量统计</div>,
+}));
+
+describe("12.3 智算管理端 仟流 Agent 接入板块、统一接入配置与停用恢复", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     usePrincipalsMock.mockReturnValue({
@@ -171,7 +181,7 @@ describe("12.3 智算管理端 PERSONAL 主体筛选、两品牌权威用量与�
     postMock.mockResolvedValue({ breaker: { id: "b1", status: "RESOLVED" } });
   });
 
-  it("支持按 Space 个人过滤并查看两品牌权威用量及停用恢复", async () => {
+  it("在「仟流 Agent 接入」板块独立展示人员，支持标准接入配置（免静态 Key）、编辑、停用与清理", async () => {
     const user = userEvent.setup();
     render(
       <MemoryRouter>
@@ -179,20 +189,29 @@ describe("12.3 智算管理端 PERSONAL 主体筛选、两品牌权威用量与�
       </MemoryRouter>,
     );
 
-    await user.selectOptions(screen.getByLabelText("主体类型"), "PERSONAL");
+    // 默认「使用主体」页签不展示 PERSONAL，也不会出现「Space 个人」筛选选项
+    expect(screen.queryByRole("option", { name: "Space 个人" })).not.toBeInTheDocument();
+    expect(screen.queryByText("sp***@qianliu.com")).not.toBeInTheDocument();
+
+    // 切换到「仟流 Agent 接入」独立板块
+    await user.click(screen.getByRole("button", { name: "仟流 Agent 接入" }));
     expect(usePrincipalsMock).toHaveBeenLastCalledWith("exclude", "ACTIVE", "PERSONAL");
 
-    expect(screen.getAllByText("Space 个人").length).toBeGreaterThanOrEqual(1);
-    expect(screen.queryByRole("button", { name: "接入配置" })).not.toBeInTheDocument();
+    expect(screen.getAllByText("仟流 Agent").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("sp***@qianliu.com")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "新建主体" })).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "个人用量" }));
-    expect(screen.getByRole("region", { name: "Space 个人两品牌权威用量" })).toBeInTheDocument();
-    expect(screen.getByText("DeepSeek")).toBeInTheDocument();
-    expect(screen.getByText("智谱 GLM")).toBeInTheDocument();
-    expect(screen.getByText("99,998,000")).toBeInTheDocument();
+    // 完整具备与原有员工一致的操作：接入配置 / 编辑 / 停用 / 清理
+    expect(screen.getByRole("button", { name: "编辑" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "清理" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "接入配置" }));
+    expect(screen.getByText("OAuth 免 Key 接入")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "生成 Key" })).not.toBeInTheDocument();
+    expect(screen.getByTestId("mock-access-config-10000000-0000-4000-8000-000000000001")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "停用" }));
-    expect(screen.getByText(/恢复后不增发额度，也不复活已撤销设备/)).toBeInTheDocument();
+    expect(screen.getByText(/其全部有效凭证将被同步撤销/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "确认停用" }));
     await waitFor(() => {
       expect(patchMock).toHaveBeenCalledWith(

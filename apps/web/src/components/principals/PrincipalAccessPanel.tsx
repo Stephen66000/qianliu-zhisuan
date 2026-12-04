@@ -176,12 +176,17 @@ export function PrincipalAccessPanel({ principal }: { principal: Principal }) {
             {principal.name} · 接入配置
           </h2>
           <p className="mt-1 text-[13px] text-ql-fg-tertiary">
-            生成 Key → 按厂商配置额度与型号 → 保存生效 → 复制接入信息。
+            {principal.type === "PERSONAL"
+              ? "通过仟流 Agent Space OAuth 免 Key 接入，按厂商配置模型与额度后保存生效。"
+              : "生成 Key → 按厂商配置额度与型号 → 保存生效 → 复制接入信息。"}
           </p>
         </div>
       </div>
 
       <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-2">
+        {principal.type === "PERSONAL" ? (
+          <PersonalOAuthCredentialCard authorizedAliases={authorizedAliases} status={principal.status} />
+        ) : (
         <div className="rounded-lg border border-ql-border-zone bg-ql-surface p-4">
           <h3 className="text-[13px] font-semibold text-ql-fg">主体 Key</h3>
           {keysQuery.isLoading ? (
@@ -298,6 +303,7 @@ export function PrincipalAccessPanel({ principal }: { principal: Principal }) {
             </div>
           </div>
         </div>
+        )}
 
         <div className="rounded-lg border border-ql-border-zone bg-ql-surface p-4">
           <h3 className="text-[13px] font-semibold text-ql-fg">型号与额度</h3>
@@ -398,6 +404,36 @@ export function PrincipalAccessPanel({ principal }: { principal: Principal }) {
         plaintextKey={plaintextKey}
       />
     </section>
+  );
+}
+
+function PersonalOAuthCredentialCard({
+  authorizedAliases,
+  status,
+}: {
+  authorizedAliases: string[];
+  status: Principal["status"];
+}) {
+  return (
+    <div className="rounded-lg border border-ql-border-zone bg-ql-surface p-4">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-[13px] font-semibold text-ql-fg">接入凭据</h3>
+        <StatusTag tone={status === "ACTIVE" ? "neutral" : "danger"}>
+          {status === "ACTIVE" ? "OAuth 免 Key 接入" : "已停用"}
+        </StatusTag>
+      </div>
+      <p className="mt-2 text-[13px] text-ql-fg-secondary">
+        该人员通过仟流 Agent 客户端登录接入，自动使用个人 OAuth 会话鉴权，无需手工生成或复制静态 API Key。
+      </p>
+      <dl className="mt-4 grid grid-cols-[5.5rem_1fr] gap-2 border-t border-ql-border-zone pt-3 text-[13px]">
+        <dt className="text-ql-fg-tertiary">鉴权方式</dt>
+        <dd className="text-ql-fg">Space OAuth 2.0 + PKCE（系统内部自动托管）</dd>
+        <dt className="text-ql-fg-tertiary">接入网关</dt>
+        <dd className="font-mono text-ql-fg">https://api.qianliukeji.com.cn/space/v1</dd>
+        <dt className="text-ql-fg-tertiary">已授权模型</dt>
+        <dd className="text-ql-fg">{authorizedAliases.join("、") || "尚未分配"}</dd>
+      </dl>
+    </div>
   );
 }
 

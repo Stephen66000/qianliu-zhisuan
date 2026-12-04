@@ -1,10 +1,16 @@
 import { hasImageInput, modelSupportsImages, MODEL_IMAGE_UNSUPPORTED } from "@qianliu/provider-adapters";
 import type { ClaimRequestResult, AvailabilityEvent } from "@qianliu/database";
-import { identifyClient, parseQuotaBlockState, type RoutingCandidateInput } from "@qianliu/domain";
+import { identifyClient, parseQuotaBlockState, SpaceDomainError, type RoutingCandidateInput } from "@qianliu/domain";
 import { createChatStreamWriter, type GatewayStreamWriter } from "../routes/chat-protocol.js";
 import { createMessagesStreamWriter } from "../routes/messages-protocol.js";
 import type { PipelineHandler } from "../routes/chat.js";
 import { sendModelNotAllowed } from "../auth/principal-auth.js";
+import {
+  ensurePersonalSpaceReadyForAdmission,
+  guardPersonalAdmission,
+  sendSpaceGuardError,
+  spaceErrorClassification,
+} from "../space/space-unified-guard.js";
 import { enforceKeyLimitsAndAssembleContext } from "./pipeline-key-limits.js";
 import { fingerprintRequest } from "./request-idempotency.js";
 import { resolveRequestModelIdentity } from "./request-model-identity.js";
@@ -28,6 +34,95 @@ export interface PipelineConfig {
   capacityPollMs: number;
   halfOpenProbeLeaseMs: number;
   concurrencyLeaseTtlMs: number;
+}
+
+async function runPersonalAdmissionStep<T>(
+  deps: RealPipelineDeps,
+  reply: Parameters<PipelineHandler>[0]["reply"],
+  traceId: string,
+  requestId: string,
+  work: () => T | Promise<T>,
+): Promise<{ ok: true; value: T } | { ok: false }> {
+  try {
+    return { ok: true, value: await work() };
+  } catch (error) {
+    if (error instanceof SpaceDomainError) {
+      await deps.ledgerRepo.updateRequestStatus(
+        requestId, "FAILED", spaceErrorClassification(error), error.code,
+      );
+      sendSpaceGuardError(reply, traceId, requestId, error);
+      return { ok: false };
+    }
+    throw error;
+  }
+}
+
+async function resolveAdmissionCandidates(input: {
+  deps: RealPipelineDeps;
+  reply: Parameters<PipelineHandler>[0]["reply"];
+  principal: NonNullable<Parameters<PipelineHandler>[0]["request"]["principal"]>;
+  body: Parameters<PipelineHandler>[0]["body"];
+  traceId: string;
+  requestId: string;
+  requestStartedAt: number;
+}): Promise<RouteCandidateRow[] | null> {
+  const { deps, reply, principal, body, traceId, requestId, requestStartedAt } = input;
+  if (principal.principalType === "PERSONAL") {
+    const ready = await runPersonalAdmissionStep(deps, reply, traceId, requestId, () =>
+      ensurePersonalSpaceReadyForAdmission(principal));
+    if (!ready.ok) return null;
+  }
+
+  const allCandidates = await deps.listCandidates(principal.enterpriseId, body.model);
+  if (allCandidates.length === 0) {
+    await deps.ledgerRepo.updateRequestStatus(requestId, "FAILED", "MODEL_NOT_FOUND", "model_not_configured");
+    reply.code(404).send({
+      error: { message: "模型未配置", type: "invalid_request_error", code: "model_not_configured", param: "model", retryable: false, request_id: requestId },
+    });
+    return null;
+  }
+  const grantChecks = await Promise.all(
+    allCandidates.map(async (candidate) => ({
+      candidate,
+      authorized: await deps.quotaRepo.hasActiveGrant({
+        enterpriseId: principal.enterpriseId,
+        principalId: principal.principalId,
+        provider: candidate.providerCode,
+        modelAlias: body.model,
+      }),
+    })),
+  );
+  const grantAuthorizedCandidates = grantChecks
+    .filter((result) => result.authorized)
+    .map((result) => result.candidate);
+  if (grantAuthorizedCandidates.length === 0) {
+    await deps.ledgerRepo.updateRequestStatus(
+      requestId, "FAILED", "DOWNSTREAM_AUTH_OR_QUOTA", "principal_grant_required",
+    );
+    reply.code(403).header("x-request-id", traceId).send({
+      error: {
+        message: "主体未获该模型的有效资源授权",
+        type: "authentication_error",
+        code: "principal_grant_required",
+        param: "model",
+        retryable: false,
+        request_id: requestId,
+      },
+    });
+    return null;
+  }
+
+  if (principal.principalType !== "PERSONAL") return grantAuthorizedCandidates;
+  const guarded = await runPersonalAdmissionStep(deps, reply, traceId, requestId, () =>
+    guardPersonalAdmission({
+      db: deps.db,
+      principal,
+      body,
+      candidates: grantAuthorizedCandidates,
+      requestId,
+      now: new Date(requestStartedAt),
+    }));
+  return guarded.ok ? guarded.value : null;
 }
 
 export async function preparePipelineContext(
@@ -90,51 +185,23 @@ export async function preparePipelineContext(
       ? createMessagesStreamWriter(reply, { requestId, traceId, model: body.model })
       : null;
 
-  const allCandidates = await deps.listCandidates(principal.enterpriseId, body.model);
-  if (allCandidates.length === 0) {
-    await deps.ledgerRepo.updateRequestStatus(requestId, "FAILED", "MODEL_NOT_FOUND", "model_not_configured");
-    reply.code(404).send({
-      error: { message: "模型未配置", type: "invalid_request_error", code: "model_not_configured", param: "model", retryable: false, request_id: requestId },
-    });
-    return null;
-  }
-  const grantChecks = await Promise.all(
-    allCandidates.map(async (candidate) => ({
-      candidate,
-      authorized: await deps.quotaRepo.hasActiveGrant({
-        enterpriseId: principal.enterpriseId,
-        principalId: principal.principalId,
-        provider: candidate.providerCode,
-        modelAlias: body.model,
-      }),
-    })),
-  );
-  const grantAuthorizedCandidates = grantChecks
-    .filter((result) => result.authorized)
-    .map((result) => result.candidate);
-  if (grantAuthorizedCandidates.length === 0) {
-    await deps.ledgerRepo.updateRequestStatus(
-      requestId, "FAILED", "DOWNSTREAM_AUTH_OR_QUOTA", "principal_grant_required",
-    );
-    reply.code(403).header("x-request-id", traceId).send({
-      error: {
-        message: "主体未获该模型的有效资源授权",
-        type: "authentication_error",
-        code: "principal_grant_required",
-        param: "model",
-        retryable: false,
-        request_id: requestId,
-      },
-    });
-    return null;
-  }
+  const effectiveGrantCandidates = await resolveAdmissionCandidates({
+    deps,
+    reply,
+    principal,
+    body,
+    traceId,
+    requestId,
+    requestStartedAt,
+  });
+  if (!effectiveGrantCandidates) return null;
 
   // Before truncation, quota reservation or any upstream invocation; use exact routed models.
   const containsImages = hasImageInput(body);
   // CPQW（F3，计划§6 / F-009）：意图判定先于图片能力过滤——若先按图片能力过滤，
   // 集合内的 CP 文本模型（明确不支持图片）会被滤掉，残留的 API 候选会把原为
   // PLAN_ONLY 的请求误判成可走付费 API；改为先固定意图，再在相同意图内过滤。
-  const { planOnly, candidates: modeScopedCandidates } = scopePlanOnlyCandidates(grantAuthorizedCandidates);
+  const { planOnly, candidates: modeScopedCandidates } = scopePlanOnlyCandidates(effectiveGrantCandidates);
   const imageCompatibleCandidates = modeScopedCandidates.filter((candidate) =>
     !containsImages || modelSupportsImages(candidate.providerCode, candidate.upstreamModel) !== false);
   if (imageCompatibleCandidates.length === 0) {

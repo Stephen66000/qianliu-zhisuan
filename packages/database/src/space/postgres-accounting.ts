@@ -20,9 +20,11 @@ import {
   resolveUnknownAttemptPgImpl,
   runUnknownInvestigationTickPg,
 } from "./postgres-resolution.js";
+import { listUsageHistoryPg } from "./postgres-unified-entitlements.js";
 import type { SpaceStoreDisposition, SpaceUsageAttemptRecord } from "./types.js";
 
 export {
+  listUsageHistoryPg,
   loadSnapshotsForPrincipalPg,
   mapAttemptRow,
   mapBreakerRow,

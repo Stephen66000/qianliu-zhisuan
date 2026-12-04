@@ -1,5 +1,40 @@
 import type { Generated } from "kysely";
 
+export type SpaceDefaultAccessInitStatus =
+  | "PENDING"
+  | "APPLIED"
+  | "SKIPPED_ADMIN_CONFIGURED";
+
+export interface SpaceDefaultAccessBrandState {
+  status: SpaceDefaultAccessInitStatus;
+  provider_code?: string | null;
+  updated_at?: string | null;
+  error?: string | null;
+}
+
+export type SpaceUnifiedBudgetReservationStatus =
+  | "HELD"
+  | "SETTLED"
+  | "RELEASED"
+  | "UNKNOWN_HELD";
+
+export interface SpaceUnifiedBudgetReservationTable {
+  id: Generated<string>;
+  enterprise_id: string;
+  principal_id: string;
+  ai_request_id: string;
+  attempt_no: number;
+  upstream_attempt_id: Generated<string | null>;
+  brand_id: Generated<"deepseek" | "zhipu" | null>;
+  provider_code: string;
+  resource_mode: "API" | "CODING_PLAN";
+  reserved_cost_cny_micro: bigint;
+  reserved_plan_quota: Generated<bigint>;
+  status: SpaceUnifiedBudgetReservationStatus;
+  created_at: Generated<Date>;
+  settled_at: Generated<Date | null>;
+}
+
 export interface SpacePrincipalBindingTable {
   id: Generated<string>;
   enterprise_id: string;
@@ -8,6 +43,10 @@ export interface SpacePrincipalBindingTable {
   account_id: string;
   display_label: string;
   account_status: Generated<"active" | "disabled">;
+  default_access_init_status: Generated<SpaceDefaultAccessInitStatus>;
+  default_access_init_error: Generated<string | null>;
+  default_access_initialized_at: Generated<Date | null>;
+  default_access_brand_states: Generated<Record<string, SpaceDefaultAccessBrandState>>;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
 }

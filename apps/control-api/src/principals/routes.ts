@@ -12,6 +12,7 @@ import {
   savePrincipalAccountingInTransaction,
   PrincipalAccountingError,
   applyPublishedEmployeeRules,
+  ensureSpaceManagedPrincipalKey,
 } from "@qianliu/database";
 import { z } from "zod";
 import { requireAuth } from "../plugins/auth-guard.js";
@@ -268,12 +269,29 @@ export function registerPrincipalRoutes(
         updated = deactivated.principal;
         revokedKeyCount = deactivated.revokedKeyCount;
         disabledGrantCount = deactivated.disabledGrantCount;
+        if (existing.type === "PERSONAL") {
+          await app.db
+            .updateTable("space_principal_binding")
+            .set({ account_status: "disabled", updated_at: new Date() })
+            .where("enterprise_id", "=", req.admin!.enterpriseId)
+            .where("principal_id", "=", updated.id)
+            .execute();
+        }
       } else {
         updated = await app.principalRepo.update(
           req.admin!.enterpriseId,
           req.params.id,
           updateInput,
         );
+        if (existing.type === "PERSONAL" && parsed.data.status === "ACTIVE") {
+          await ensureSpaceManagedPrincipalKey(app.db, req.admin!.enterpriseId, updated.id);
+          await app.db
+            .updateTable("space_principal_binding")
+            .set({ account_status: "active", updated_at: new Date() })
+            .where("enterprise_id", "=", req.admin!.enterpriseId)
+            .where("principal_id", "=", updated.id)
+            .execute();
+        }
       }
 
       const action =

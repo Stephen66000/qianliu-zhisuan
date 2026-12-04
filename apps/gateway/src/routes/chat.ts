@@ -31,14 +31,20 @@ export interface PipelineHandler {
   }): Promise<void>;
 }
 
+export interface RegisterChatRouteOptions {
+  path?: string;
+}
+
 export function registerChatRoute(
   app: FastifyInstance,
   auth: AuthHandler,
   authorizeModel: AuthHandler,
   pipelineHandler: PipelineHandler,
+  options?: RegisterChatRouteOptions,
 ): void {
+  const path = options?.path ?? "/v1/chat/completions";
   app.post(
-    "/v1/chat/completions",
+    path,
     { preHandler: [auth, authorizeModel] },
     async (req: FastifyRequest, reply: FastifyReply) => {
       const body = req.body as Partial<ChatCompletionRequest>;

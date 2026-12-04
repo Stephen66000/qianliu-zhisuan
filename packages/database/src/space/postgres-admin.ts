@@ -1,6 +1,10 @@
 import { sql, type Kysely } from "kysely";
 import { SpaceDomainError, resolveSpaceMonth, type SpaceLedgerBrandId } from "@qianliu/domain";
-import type { Database } from "../kysely.js";
+import type {
+  Database,
+  SpaceDefaultAccessBrandState,
+  SpaceDefaultAccessInitStatus,
+} from "../kysely.js";
 import { buildPendingSyncSnapshots } from "./snapshot-builder.js";
 import {
   loadSnapshotsForPrincipalPg,
@@ -9,6 +13,11 @@ import {
   toBigInt,
 } from "./postgres-accounting.js";
 import { bridgeSpaceNotDispatchedToCorePipelinePg } from "./postgres-core-ledger-bridge.js";
+import {
+  applyDefaultSpaceAccessTemplate,
+  ensureSpaceManagedPrincipalKey,
+  type ApplyDefaultSpaceAccessResult,
+} from "../repositories/space-managed-key.js";
 import type {
   SpacePrincipalRecord,
   SpaceStoreOpenClaimConfig,
@@ -59,6 +68,150 @@ export async function findPrincipalByAccountPg(
   };
 }
 
+export interface EnsurePersonalDefaultAccessResult {
+  status: SpaceDefaultAccessInitStatus;
+  applied: boolean;
+  reason?: string;
+  error: string | null;
+  brandStates?: Record<string, SpaceDefaultAccessBrandState>;
+}
+
+/**
+ * R6 & F4：按品牌幂等补偿个人主体默认接入模板。
+ * - `APPLIED` / `SKIPPED_ADMIN_CONFIGURED` 状态直接幂等返回；
+ * - 若部分品牌已生效、部分仍未就绪，整体保持 `PENDING` 并逐品牌持久化 `default_access_brand_states`，后续恢复时仅补齐缺失品牌；
+ * - 失败时记录 `default_access_init_error` 并保持 `PENDING`，绝不吞掉底层异常，且绝不覆盖管理员已有配置。
+ */
+export async function ensurePersonalDefaultAccessPg(
+  db: Kysely<Database>,
+  input: {
+    enterpriseId: string;
+    principalId: string;
+    env?: NodeJS.ProcessEnv;
+    now?: Date;
+  },
+): Promise<EnsurePersonalDefaultAccessResult> {
+  const now = input.now ?? new Date();
+  const binding = await db
+    .selectFrom("space_principal_binding as b")
+    .innerJoin("principal as p", (join) =>
+      join.onRef("p.id", "=", "b.principal_id").onRef("p.enterprise_id", "=", "b.enterprise_id"),
+    )
+    .select([
+      "b.account_status",
+      "b.default_access_init_status",
+      "b.default_access_init_error",
+      "b.default_access_brand_states",
+      "p.type",
+      "p.status",
+      "p.archived_at",
+    ])
+    .where("b.enterprise_id", "=", input.enterpriseId)
+    .where("b.principal_id", "=", input.principalId)
+    .executeTakeFirst();
+
+  if (!binding) {
+    return {
+      status: "PENDING",
+      applied: false,
+      reason: "binding_not_found",
+      error: "binding_not_found",
+    };
+  }
+  const existingBrandStates =
+    binding.default_access_brand_states &&
+    typeof binding.default_access_brand_states === "object" &&
+    !Array.isArray(binding.default_access_brand_states)
+      ? binding.default_access_brand_states
+      : {};
+  if (binding.default_access_init_status !== "PENDING") {
+    return {
+      status: binding.default_access_init_status,
+      applied: false,
+      reason: "already_initialized",
+      error: binding.default_access_init_error ?? null,
+      brandStates: existingBrandStates,
+    };
+  }
+  if (
+    binding.type !== "PERSONAL" ||
+    binding.account_status !== "active" ||
+    binding.status !== "ACTIVE" ||
+    binding.archived_at !== null
+  ) {
+    return {
+      status: "PENDING",
+      applied: false,
+      reason: "principal_not_active",
+      error: binding.default_access_init_error ?? null,
+      brandStates: existingBrandStates,
+    };
+  }
+
+  let outcome: ApplyDefaultSpaceAccessResult;
+  try {
+    outcome = await applyDefaultSpaceAccessTemplate(db, {
+      enterpriseId: input.enterpriseId,
+      principalId: input.principalId,
+      env: input.env,
+      now,
+      existingBrandStates,
+    });
+  } catch (error) {
+    const message = (error instanceof Error ? error.message : String(error)).slice(0, 1000);
+    await db
+      .updateTable("space_principal_binding")
+      .set({
+        default_access_init_status: "PENDING",
+        default_access_init_error: message,
+        default_access_initialized_at: null,
+        updated_at: now,
+      })
+      .where("enterprise_id", "=", input.enterpriseId)
+      .where("principal_id", "=", input.principalId)
+      .where("default_access_init_status", "=", "PENDING")
+      .execute();
+    throw error;
+  }
+
+  const encodedBrandStates = JSON.stringify(outcome.brandStates) as unknown as Record<
+    string,
+    SpaceDefaultAccessBrandState
+  >;
+
+  if (outcome.status === "APPLIED" || outcome.status === "SKIPPED_ADMIN_CONFIGURED") {
+    await db
+      .updateTable("space_principal_binding")
+      .set({
+        default_access_init_status: outcome.status,
+        default_access_init_error: null,
+        default_access_initialized_at: now,
+        default_access_brand_states: encodedBrandStates,
+        updated_at: now,
+      })
+      .where("enterprise_id", "=", input.enterpriseId)
+      .where("principal_id", "=", input.principalId)
+      .where("default_access_init_status", "=", "PENDING")
+      .execute();
+  } else {
+    await db
+      .updateTable("space_principal_binding")
+      .set({
+        default_access_init_status: "PENDING",
+        default_access_init_error: outcome.error ?? outcome.reason ?? "init_pending",
+        default_access_initialized_at: null,
+        default_access_brand_states: encodedBrandStates,
+        updated_at: now,
+      })
+      .where("enterprise_id", "=", input.enterpriseId)
+      .where("principal_id", "=", input.principalId)
+      .where("default_access_init_status", "=", "PENDING")
+      .execute();
+  }
+
+  return outcome;
+}
+
 export async function ensurePersonalPrincipalPg(
   db: Kysely<Database>,
   input: {
@@ -71,14 +224,21 @@ export async function ensurePersonalPrincipalPg(
   },
 ) {
   const now = input.now ?? new Date();
-  return db.transaction().execute(async (trx) => {
+  const result = await db.transaction().execute(async (trx) => {
     await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`space-ensure:${input.issuer}:${input.accountId}`}, 0))`.execute(trx);
     const existing = await trx
       .selectFrom("space_principal_binding as b")
       .innerJoin("principal as p", (join) =>
         join.onRef("p.id", "=", "b.principal_id").onRef("p.enterprise_id", "=", "b.enterprise_id"),
       )
-      .select(["b.principal_id", "p.status", "p.archived_at"])
+      .select([
+        "b.principal_id",
+        "b.enterprise_id",
+        "b.default_access_init_status",
+        "b.default_access_init_error",
+        "p.status",
+        "p.archived_at",
+      ])
       .where("b.issuer", "=", input.issuer)
       .where("b.account_id", "=", input.accountId)
       .executeTakeFirst();
@@ -91,12 +251,17 @@ export async function ensurePersonalPrincipalPg(
           .where("issuer", "=", input.issuer)
           .where("account_id", "=", input.accountId)
           .execute();
+      } else if (existing.status === "ACTIVE" && existing.archived_at === null) {
+        await ensureSpaceManagedPrincipalKey(trx, existing.enterprise_id, existing.principal_id);
       }
       return {
         principal_id: existing.principal_id,
+        enterprise_id: existing.enterprise_id,
         status: existing.status,
         archived: existing.archived_at !== null,
         created: false,
+        default_access_init_status: existing.default_access_init_status,
+        default_access_init_error: existing.default_access_init_error,
       };
     }
 
@@ -123,18 +288,61 @@ export async function ensurePersonalPrincipalPg(
         account_id: input.accountId,
         display_label: input.displayLabel,
         account_status: input.accountStatus,
+        default_access_init_status: "PENDING",
+        default_access_init_error: null,
+        default_access_initialized_at: null,
+        default_access_brand_states: JSON.stringify({}) as unknown as Record<
+          string,
+          SpaceDefaultAccessBrandState
+        >,
         created_at: now,
         updated_at: now,
       })
       .execute();
 
+    if (initialStatus === "ACTIVE") {
+      await ensureSpaceManagedPrincipalKey(trx, input.enterpriseId, inserted.id);
+    }
+
     return {
       principal_id: inserted.id,
+      enterprise_id: input.enterpriseId,
       status: inserted.status,
       archived: inserted.archived_at !== null,
       created: true,
+      default_access_init_status: "PENDING" as const,
+      default_access_init_error: null as string | null,
     };
   });
+
+  if (
+    input.accountStatus === "active" &&
+    result.status === "ACTIVE" &&
+    !result.archived &&
+    result.default_access_init_status === "PENDING"
+  ) {
+    const compensated = await ensurePersonalDefaultAccessPg(db, {
+      enterpriseId: result.enterprise_id,
+      principalId: result.principal_id,
+      now,
+    });
+    return {
+      principal_id: result.principal_id,
+      status: result.status,
+      archived: result.archived,
+      created: result.created,
+      default_access_init_status: compensated.status,
+      default_access_init_error: compensated.error,
+    };
+  }
+  return {
+    principal_id: result.principal_id,
+    status: result.status,
+    archived: result.archived,
+    created: result.created,
+    default_access_init_status: result.default_access_init_status,
+    default_access_init_error: result.default_access_init_error,
+  };
 }
 
 export async function getPersonalUsagePg(

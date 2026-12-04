@@ -29,6 +29,7 @@ import {
   HttpSpaceUpstreamCaller,
   SpaceAuthVerifier,
   createDatabaseSpaceEndpointResolver,
+  createSpacePrincipalAuth,
   registerSpaceGatewayRoutes,
   type SpaceEndpointResolver,
   type SpaceUpstreamCaller,
@@ -52,6 +53,8 @@ export interface GatewayOptions {
   spaceEndpointResolver?: SpaceEndpointResolver;
   spaceFetch?: typeof fetch;
   spaceConfig?: SpaceConfig;
+  getSpaceConfig?: () => SpaceConfig;
+  spaceNowFn?: () => Date;
 }
 
 function optionalDecodeKek(raw: string | undefined): Buffer | undefined {
@@ -148,6 +151,23 @@ export function buildGateway(
     reply.code(status).send(err);
   });
 
+  const spaceEnv = opts.env ?? process.env;
+  const getSpaceConfig = opts.getSpaceConfig ?? (() => opts.spaceConfig ?? readSpaceConfig(spaceEnv));
+  const spaceConfig = getSpaceConfig();
+  const spaceStore = opts.spaceStore ?? new PostgresSpaceStore(db);
+  const spaceAuthVerifier =
+    opts.spaceAuthVerifier ??
+    new SpaceAuthVerifier({
+      store: spaceStore,
+      spacePublicOrigin: spaceConfig.spacePublicOrigin,
+      introspectUrl: spaceConfig.spaceIntrospectUrl,
+      internalSharedSecret: spaceConfig.spaceInternalSharedSecret,
+      fetchImpl: opts.spaceFetch,
+      nowFn: opts.spaceNowFn,
+    });
+  const useUnifiedSpaceRoutes =
+    opts.spaceStore === undefined && spaceEnv.SPACE_UNIFIED_PRINCIPAL_MODE !== "false";
+
   void app.register(async (child) => {
     await registerRequestId(child);
     const auth: AuthHandler = createPrincipalAuth(db, pepper);
@@ -161,35 +181,39 @@ export function buildGateway(
     registerMessagesRoute(child, auth, guardedModelAuthorization, pipelineHandler);
     registerResponsesRoute(child, auth, guardedModelAuthorization, pipelineHandler);
     registerUnsupportedRoutes(child, auth);
+
+    if (useUnifiedSpaceRoutes) {
+      const spaceAuth = createSpacePrincipalAuth({
+        db,
+        spaceStore,
+        authVerifier: spaceAuthVerifier,
+        getConfig: getSpaceConfig,
+        env: spaceEnv,
+      });
+      registerModelsRoute(child, db, spaceAuth, { path: "/space/v1/models", includeCatalogMeta: true });
+      registerChatRoute(child, spaceAuth, guardedModelAuthorization, pipelineHandler, {
+        path: "/space/v1/chat/completions",
+      });
+    }
   });
 
-  const spaceEnv = opts.env ?? process.env;
-  const spaceConfig = opts.spaceConfig ?? readSpaceConfig(spaceEnv);
-  const spaceStore = opts.spaceStore ?? new PostgresSpaceStore(db);
-  const spaceAuthVerifier =
-    opts.spaceAuthVerifier ??
-    new SpaceAuthVerifier({
+  if (!useUnifiedSpaceRoutes) {
+    const spaceEndpointResolver =
+      opts.spaceEndpointResolver ??
+      createDatabaseSpaceEndpointResolver({
+        db,
+        credentialKek: opts.credentialKek ?? optionalDecodeKek(spaceEnv.CREDENTIAL_KEK),
+        env: spaceEnv,
+      });
+    const spaceUpstreamCaller =
+      opts.spaceUpstreamCaller ?? new HttpSpaceUpstreamCaller(spaceEndpointResolver, opts.spaceFetch);
+    registerSpaceGatewayRoutes(app, {
       store: spaceStore,
-      spacePublicOrigin: spaceConfig.spacePublicOrigin,
-      introspectUrl: spaceConfig.spaceIntrospectUrl,
-      internalSharedSecret: spaceConfig.spaceInternalSharedSecret,
-      fetchImpl: opts.spaceFetch,
+      authVerifier: spaceAuthVerifier,
+      upstreamCaller: spaceUpstreamCaller,
+      getConfig: getSpaceConfig,
     });
-  const spaceEndpointResolver =
-    opts.spaceEndpointResolver ??
-    createDatabaseSpaceEndpointResolver({
-      db,
-      credentialKek: opts.credentialKek ?? optionalDecodeKek(spaceEnv.CREDENTIAL_KEK),
-      env: spaceEnv,
-    });
-  const spaceUpstreamCaller =
-    opts.spaceUpstreamCaller ?? new HttpSpaceUpstreamCaller(spaceEndpointResolver, opts.spaceFetch);
-  registerSpaceGatewayRoutes(app, {
-    store: spaceStore,
-    authVerifier: spaceAuthVerifier,
-    upstreamCaller: spaceUpstreamCaller,
-    getConfig: () => opts.spaceConfig ?? readSpaceConfig(spaceEnv),
-  });
+  }
 
   app.get("/health", async () => ({ status: "ok", service: "gateway" }));
 

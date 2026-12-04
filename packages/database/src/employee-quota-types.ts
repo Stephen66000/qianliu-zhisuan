@@ -14,6 +14,7 @@ export interface PrincipalQuotaPeriodTable {
   allow_overage: boolean;
   used_value: Generated<bigint>;
   reserved_value: Generated<bigint>;
+  legacy_imported_tokens: Generated<bigint>;
   quality: Generated<"COMPLETE" | "UNKNOWN">;
   open_grant_version: number;
   limit_updated_at: Generated<Date>;
@@ -37,7 +38,11 @@ export interface PrincipalQuotaUsageTable {
   created_at: Generated<Date>;
   settled_at: Date | null;
 }
-export type EmployeeQuotaPeriod = Selectable<PrincipalQuotaPeriodTable>;
+export type EmployeeQuotaPeriod = Selectable<
+  Omit<PrincipalQuotaPeriodTable, "legacy_imported_tokens">
+> & {
+  legacy_imported_tokens?: bigint;
+};
 export type EmployeeQuotaUsage = Selectable<PrincipalQuotaUsageTable>;
 export interface EmployeeQuotaSettlement {
   grant_id: string;

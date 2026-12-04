@@ -10,18 +10,18 @@ export const CreatePrincipalSchema = z.object({
 });
 
 export type CreatePrincipalValues = z.infer<typeof CreatePrincipalSchema>;
-export type PrincipalTab = "principals" | "directory" | "batch-authorization";
+export type PrincipalTab = "principals" | "agent-access" | "directory" | "batch-authorization";
 
 export const TYPE_LABEL: Record<Principal["type"], string> = {
   EMPLOYEE: "员工",
   PROJECT: "项目",
-  PERSONAL: "Space 个人",
+  PERSONAL: "仟流 Agent",
 };
 
 export function resolvePrincipalTab(
   requested: string | null,
   directoryEnabled: boolean,
 ): PrincipalTab {
-  if (requested === "batch-authorization") return requested;
+  if (requested === "agent-access" || requested === "batch-authorization") return requested;
   return requested === "directory" && directoryEnabled ? requested : "principals";
 }

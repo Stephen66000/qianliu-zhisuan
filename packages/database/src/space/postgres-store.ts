@@ -2,6 +2,7 @@ import { sql, type Kysely } from "kysely";
 import type { SpaceLedgerBrandId } from "@qianliu/domain";
 import type { Database } from "../kysely.js";
 import {
+  listUsageHistoryPg,
   mapBreakerRow,
   reserveAttemptPg,
   resolveCircuitBreakerPg,
@@ -9,6 +10,11 @@ import {
   runUnknownInvestigationTickPg,
   settleAttemptActualPg,
 } from "./postgres-accounting.js";
+import {
+  getAdminPrincipalEntitlementsUnifiedPg,
+  isSpaceUnifiedPrincipalMode,
+  type SpaceDefaultAccessCompensator,
+} from "./postgres-unified-entitlements.js";
 import { bridgeSpaceUnknownToCorePipelinePg } from "./postgres-core-ledger-bridge.js";
 import {
   assertIsolationVerified,
@@ -33,8 +39,23 @@ import type {
   SpaceUsageQueryResult,
 } from "./types.js";
 
+export interface PostgresSpaceStoreOptions {
+  unifiedPrincipalMode?: boolean;
+  env?: NodeJS.ProcessEnv;
+}
+
 export class PostgresSpaceStore implements SpaceStore {
-  constructor(private readonly db: Kysely<Database>) {}
+  constructor(
+    private readonly db: Kysely<Database>,
+    private readonly options?: PostgresSpaceStoreOptions,
+  ) {}
+
+  private resolveUnifiedMode(override?: boolean): boolean {
+    return isSpaceUnifiedPrincipalMode(
+      override ?? this.options?.unifiedPrincipalMode,
+      this.options?.env,
+    );
+  }
 
   ensurePersonalPrincipal(input: {
     enterpriseId: string;
@@ -136,9 +157,13 @@ export class PostgresSpaceStore implements SpaceStore {
     openConfig: SpaceStoreOpenClaimConfig;
     poolBudgetReady: boolean;
     estimatedWriteoffEnabled?: boolean;
+    unifiedPrincipalMode?: boolean;
     now?: Date;
   }) {
-    return getEntitlementsSnapshotPg(this.db, input);
+    return getEntitlementsSnapshotPg(this.db, {
+      ...input,
+      unifiedPrincipalMode: this.resolveUnifiedMode(input.unifiedPrincipalMode),
+    });
   }
 
   claimMonthlyEntitlements(input: {
@@ -150,9 +175,14 @@ export class PostgresSpaceStore implements SpaceStore {
     openConfig: SpaceStoreOpenClaimConfig;
     poolBudgetReady: boolean;
     estimatedWriteoffEnabled?: boolean;
+    unifiedPrincipalMode?: boolean;
+    compensateAccess?: SpaceDefaultAccessCompensator;
     now?: Date;
   }) {
-    return claimMonthlyEntitlementsPg(this.db, input);
+    return claimMonthlyEntitlementsPg(this.db, {
+      ...input,
+      unifiedPrincipalMode: this.resolveUnifiedMode(input.unifiedPrincipalMode),
+    });
   }
 
   getPersonalUsage(input: {
@@ -166,8 +196,12 @@ export class PostgresSpaceStore implements SpaceStore {
     openConfig: SpaceStoreOpenClaimConfig;
     poolBudgetReady: boolean;
     estimatedWriteoffEnabled?: boolean;
+    unifiedPrincipalMode?: boolean;
     now?: Date;
   }): Promise<SpaceUsageQueryResult> {
+    if (this.resolveUnifiedMode(input.unifiedPrincipalMode)) {
+      return listUsageHistoryPg(this.db, input);
+    }
     return getPersonalUsagePg(this.db, input);
   }
 
@@ -310,8 +344,12 @@ export class PostgresSpaceStore implements SpaceStore {
     openConfig: SpaceStoreOpenClaimConfig;
     poolBudgetReady: boolean;
     estimatedWriteoffEnabled?: boolean;
+    unifiedPrincipalMode?: boolean;
     now?: Date;
   }) {
+    if (this.resolveUnifiedMode(input.unifiedPrincipalMode)) {
+      return getAdminPrincipalEntitlementsUnifiedPg(this.db, input);
+    }
     return getAdminPrincipalEntitlementsPg(this.db, input);
   }
 }

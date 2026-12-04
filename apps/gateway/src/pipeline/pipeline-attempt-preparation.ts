@@ -5,7 +5,13 @@ import {
   type MonthlyAttemptQuota,
 } from "./attempt-quota-reservation.js";
 import { EmployeeQuotaRepository, OperatingBillClosedError, type UpstreamAttempt } from "@qianliu/database";
-import { parseQuotaBlockState, ROUTING_POLICY, type RoutingCandidateInput } from "@qianliu/domain";
+import { parseQuotaBlockState, ROUTING_POLICY, SpaceDomainError, type RoutingCandidateInput } from "@qianliu/domain";
+import {
+  reservePersonalAttemptBudget,
+  sendSpaceGuardError,
+  spaceErrorClassification,
+  verifyPersonalDispatchOnly,
+} from "../space/space-unified-guard.js";
 import {
   getCurrentInvocationAuthorization,
   type CurrentInvocationAuthorization,
@@ -51,11 +57,304 @@ export interface PreparedAttempt {
   /** CPQW（F4）：Attempt 实际调用时的资源/凭证代次快照。 */
   resourceVersion: number | null;
   credentialVersion: number | null;
+  /** F2：PERSONAL 严格预算规划结果。 */
+  inputUpperBound?: bigint;
+  effectiveMaxTokens?: bigint;
+  /** F1：PERSONAL 原子总预算预占行 ID。 */
+  spaceBudgetReservationId?: string | null;
 }
 
 export type AttemptPreparationResult =
   | { kind: "READY"; value: PreparedAttempt }
   | { kind: "STOP"; result: AttemptStepResult };
+
+async function rejectPersonalAttemptBeforeUpstream(
+  context: PipelineContext,
+  state: PipelineExecutionState,
+  prepared: Pick<PreparedAttempt, "candidate" | "attempt" | "grantId" | "reservedEstimate" | "leaseId" | "probeLease" | "monthlyQuota">,
+  error: unknown,
+  dispatchNow: Date,
+): Promise<void> {
+  const { deps, principal, request, reply, requestId, traceId } = context;
+  const { candidate, attempt, grantId, reservedEstimate, leaseId, probeLease, monthlyQuota } = prepared;
+  if (error instanceof SpaceDomainError) {
+    const classification = spaceErrorClassification(error);
+    const personalQuotaSettlements = grantId
+      ? [{
+          grant_id: grantId,
+          reserved_estimate: reservedEstimate,
+          actual_deducted: 0n,
+          ...(monthlyQuota ? {
+            period_id: monthlyQuota.periodId,
+            usage_id: monthlyQuota.usageId,
+            usage_status: "RELEASED" as const,
+          } : {}),
+        }]
+      : [];
+    await finalizeRejectedAttemptBeforeUpstream({
+      ledgerRepo: deps.ledgerRepo,
+      requestId,
+      enterpriseId: principal.enterpriseId,
+      principalId: context.principalId,
+      attemptId: attempt.id,
+      attemptNo: state.attemptNo,
+      resourceId: candidate.resourceId,
+      resourceMode: candidate.mode,
+      errorCode: error.code,
+      attemptResult: {
+        http_status: error.httpStatus,
+        response_committed: false,
+        finished_at: dispatchNow,
+        error_classification: classification,
+        error_code: error.code,
+        switch_reason: null,
+      },
+      quotaSettlements: [...state.pendingQuotaSettlements, ...personalQuotaSettlements],
+      releaseLeaseIds: [...state.pendingLeaseIds, ...(leaseId ? [leaseId] : [])],
+      overage: state.requestOverage,
+    });
+    const probes = [...state.deferredResourceEffects.map((effect) => effect.probeLease), probeLease];
+    for (const probe of probes) {
+      if (probe) {
+        await runBestEffort(request.log, "release personal dispatch rejected probe", () =>
+          deps.poolRepo.releaseHalfOpenProbe(probe.resourceId, probe.acquiredAt));
+      }
+    }
+    sendSpaceGuardError(reply, traceId, requestId, error);
+    return;
+  }
+  await finalizeDispatchCheckFailure(context, state, prepared);
+}
+
+async function enforcePersonalAttemptDispatchGuard(
+  context: PipelineContext,
+  state: PipelineExecutionState,
+  prepared: Pick<PreparedAttempt, "candidate" | "attempt" | "grantId" | "reservedEstimate" | "leaseId" | "probeLease" | "monthlyQuota">,
+): Promise<boolean> {
+  const { deps, principal } = context;
+  if (principal.principalType !== "PERSONAL") return true;
+  const dispatchNow = new Date(deps.now?.() ?? Date.now());
+  try {
+    await verifyPersonalDispatchOnly(principal, dispatchNow);
+    return true;
+  } catch (error) {
+    await rejectPersonalAttemptBeforeUpstream(context, state, prepared, error, dispatchNow);
+    return false;
+  }
+}
+
+async function acquirePersonalBudgetReservation(
+  context: PipelineContext,
+  state: PipelineExecutionState,
+  prepared: Pick<PreparedAttempt, "candidate" | "attempt" | "grantId" | "reservedEstimate" | "leaseId" | "probeLease" | "monthlyQuota" | "invocationAuthorization" | "inputUpperBound" | "effectiveMaxTokens">,
+): Promise<{ ok: true; reservationId: string | null } | { ok: false }> {
+  const { deps, principal, body, requestId } = context;
+  if (principal.principalType !== "PERSONAL") return { ok: true, reservationId: null };
+  const dispatchNow = new Date(deps.now?.() ?? Date.now());
+  try {
+    const reservationId = await reservePersonalAttemptBudget({
+      db: deps.db,
+      principal,
+      body,
+      candidate: prepared.candidate,
+      billingRule: prepared.invocationAuthorization.billingRule,
+      inputUpperBound: prepared.inputUpperBound ?? 0n,
+      effectiveMaxTokens: prepared.effectiveMaxTokens ?? 8192n,
+      requestId,
+      attemptNo: state.attemptNo,
+      upstreamAttemptId: prepared.attempt.id,
+      now: dispatchNow,
+    });
+    return { ok: true, reservationId };
+  } catch (error) {
+    await rejectPersonalAttemptBeforeUpstream(context, state, prepared, error, dispatchNow);
+    return { ok: false };
+  }
+}
+
+async function createAndBindAttempt(input: {
+  context: PipelineContext;
+  state: PipelineExecutionState;
+  candidate: RoutingCandidateInput;
+  probeLease: PreparedAttempt["probeLease"];
+  grantId: string | null;
+  reservedEstimate: bigint;
+  leaseId: string | null;
+  monthlyQuota?: MonthlyAttemptQuota;
+}): Promise<UpstreamAttempt | null> {
+  const { context, state, candidate, probeLease, grantId, reservedEstimate, leaseId, monthlyQuota } = input;
+  const { deps, principal, reply, requestId, traceId } = context;
+  try {
+    const attempt = await deps.ledgerRepo.createAttempt({
+      ai_request_id: requestId,
+      enterprise_id: principal.enterpriseId,
+      attempt_no: state.attemptNo,
+      provider_resource_id: candidate.resourceId,
+      upstream_model: candidate.upstreamModel,
+    });
+    if (monthlyQuota) {
+      await new EmployeeQuotaRepository(deps.db).bindEmployeeQuotaAttempt({
+        enterpriseId: principal.enterpriseId,
+        usageId: monthlyQuota.usageId,
+        upstreamAttemptId: attempt.id,
+      });
+    }
+    return attempt;
+  } catch (error) {
+    await releaseAttemptReservations(context, candidate.resourceId, probeLease, grantId, reservedEstimate, leaseId, monthlyQuota);
+    if (!(error instanceof OperatingBillClosedError)) throw error;
+    await publishFailedRequest(context, state, "OPERATING_BILL_CLOSED", "operating_bill_closed");
+    reply.code(409).header("x-request-id", traceId).send({
+      error: {
+        message: "当前账期已结账，本次请求未访问上游",
+        type: "invalid_request_error",
+        code: "operating_bill_closed",
+        param: null,
+        retryable: false,
+        request_id: requestId,
+      },
+    });
+    return null;
+  }
+}
+
+async function handleKeyRevokedBeforeUpstream(
+  context: PipelineContext,
+  state: PipelineExecutionState,
+  input: {
+    candidate: NonNullable<PipelineExecutionState["winner"]>["input"];
+    attempt: { id: string };
+    currentQuotaSettlements: NonNullable<Parameters<typeof finalizeRejectedAttemptBeforeUpstream>[0]["quotaSettlements"]>;
+    leaseId: string | null;
+    probeLease: { acquiredAt: Date } | null;
+  },
+): Promise<AttemptPreparationResult> {
+  const { deps, principal, request, reply, requestId, traceId } = context;
+  await finalizeRejectedAttemptBeforeUpstream({
+    ledgerRepo: deps.ledgerRepo,
+    requestId,
+    enterpriseId: principal.enterpriseId,
+    principalId: context.principalId,
+    attemptId: input.attempt.id,
+    attemptNo: state.attemptNo,
+    resourceId: input.candidate.resourceId,
+    resourceMode: input.candidate.mode,
+    errorCode: "key_or_model_authorization_revoked",
+    attemptResult: {
+      http_status: 403,
+      response_committed: false,
+      finished_at: new Date(),
+      error_classification: "DOWNSTREAM_AUTH_OR_QUOTA",
+      error_code: "key_or_model_authorization_revoked",
+      switch_reason: null,
+    },
+    quotaSettlements: [...state.pendingQuotaSettlements, ...input.currentQuotaSettlements],
+    releaseLeaseIds: [...state.pendingLeaseIds, ...(input.leaseId ? [input.leaseId] : [])],
+    overage: state.requestOverage,
+  });
+  if (input.probeLease) {
+    await runBestEffort(request.log, "release revoked half-open probe", () =>
+      deps.poolRepo.releaseHalfOpenProbe(input.candidate.resourceId, input.probeLease!.acquiredAt));
+  }
+  reply.code(403).header("x-request-id", traceId).send({
+    error: {
+      message: "Key 或模型授权在访问上游前已失效",
+      type: "authentication_error",
+      code: "key_or_model_authorization_revoked",
+      param: "model",
+      retryable: false,
+      request_id: requestId,
+    },
+  });
+  return { kind: "STOP", result: "RETURNED" };
+}
+
+async function handleAttemptDispatchBlock(
+  context: PipelineContext,
+  state: PipelineExecutionState,
+  input: {
+    dispatchBlock: NonNullable<Awaited<ReturnType<typeof attemptDispatchGuard>>>;
+    candidate: NonNullable<PipelineExecutionState["winner"]>["input"];
+    attempt: { id: string };
+    currentQuotaSettlements: NonNullable<Parameters<typeof finalizeRejectedAttemptBeforeUpstream>[0]["quotaSettlements"]>;
+    leaseId: string | null;
+    probeLease: { acquiredAt: Date } | null;
+  },
+): Promise<AttemptPreparationResult> {
+  const { deps, principal, request, reply, requestId, traceId } = context;
+  const { dispatchBlock, candidate, attempt, currentQuotaSettlements, leaseId, probeLease } = input;
+  if (dispatchBlock.finalAction === "SWITCH" && dispatchBlock.switchTargetResourceId && state.attemptNo < context.maxAttempts) {
+    await persistRejectedAttemptBeforeUpstreamEvidence({
+      ledgerRepo: deps.ledgerRepo,
+      requestId,
+      enterpriseId: principal.enterpriseId,
+      principalId: context.principalId,
+      attemptId: attempt.id,
+      attemptNo: state.attemptNo,
+      resourceId: candidate.resourceId,
+      resourceMode: candidate.mode,
+      attemptResult: {
+        http_status: 409,
+        response_committed: false,
+        finished_at: new Date(),
+        error_classification: "DOWNSTREAM_AUTH_OR_QUOTA",
+        error_code: "dispatch_reselected_before_upstream",
+        switch_reason: dispatchBlock.reasonCode,
+      },
+      quotaSettlements: currentQuotaSettlements,
+      releaseLeaseIds: leaseId ? [leaseId] : [],
+    });
+    if (probeLease) {
+      await runBestEffort(request.log, "release reselected probe", () =>
+        deps.poolRepo.releaseHalfOpenProbe(candidate.resourceId, probeLease.acquiredAt));
+    }
+    state.triedResourceIds.add(candidate.resourceId);
+    state.dispatchRecheckTarget = dispatchBlock.switchTargetResourceId;
+    state.dispatchSatisfiedSwitch = {
+      policyId: dispatchBlock.matchedPolicy!.id,
+      policyVersion: dispatchBlock.matchedPolicy!.policyVersion,
+      targetId: dispatchBlock.switchTargetResourceId,
+    };
+    return { kind: "STOP", result: "CONTINUE" };
+  }
+  const statusCode = dispatchBlock.finalAction === "REJECT" ? 403 : 429;
+  await finalizeRejectedAttemptBeforeUpstream({
+    ledgerRepo: deps.ledgerRepo,
+    requestId,
+    enterpriseId: principal.enterpriseId,
+    principalId: context.principalId,
+    attemptId: attempt.id,
+    attemptNo: state.attemptNo,
+    resourceId: candidate.resourceId,
+    resourceMode: candidate.mode,
+    errorCode: "dispatch_changed_before_upstream",
+    attemptResult: {
+      http_status: statusCode,
+      response_committed: false,
+      finished_at: new Date(),
+      error_classification: "DOWNSTREAM_AUTH_OR_QUOTA",
+      error_code: "dispatch_changed_before_upstream",
+      switch_reason: null,
+    },
+    quotaSettlements: [...state.pendingQuotaSettlements, ...currentQuotaSettlements],
+    releaseLeaseIds: [...state.pendingLeaseIds, ...(leaseId ? [leaseId] : [])],
+    overage: state.requestOverage,
+  });
+  if (probeLease) {
+    await runBestEffort(request.log, "release dispatch rejected probe", () =>
+      deps.poolRepo.releaseHalfOpenProbe(candidate.resourceId, probeLease.acquiredAt));
+  }
+  reply.code(statusCode).header("x-request-id", traceId).send({
+    error: {
+      message: "当前时段调度策略禁止此调用，请稍后重试",
+      type: "rate_limit_error",
+      code: "dispatch_changed_before_upstream",
+      retryable: true,
+      request_id: requestId,
+    },
+  });
+  return { kind: "STOP", result: "RETURNED" };
+}
 
 export async function prepareSelectedAttempt(
   context: PipelineContext,
@@ -78,45 +377,28 @@ export async function prepareSelectedAttempt(
   }
   await freezeRouteCandidates(context, state);
 
-  let leaseId: string | null = null;
-  let grantId: string | null = null;
-  let reservedEstimate = 0n;
-  let reservedProjectedRemaining = 0n;
-  let monthlyQuota: PreparedAttempt["monthlyQuota"];
-  {
-    const reserved = await reserveAttemptQuota(context, state, probeLease);
-    if (reserved.kind === "STOP") return reserved;
-    ({ leaseId, grantId, reservedEstimate, reservedProjectedRemaining, monthlyQuota } = reserved);
-  }
+  const reserved = await reserveAttemptQuota(context, state, probeLease);
+  if (reserved.kind === "STOP") return reserved;
+  const {
+    leaseId,
+    grantId,
+    reservedEstimate,
+    reservedProjectedRemaining,
+    monthlyQuota,
+    inputUpperBound,
+    effectiveMaxTokens,
+  } = reserved;
 
   const currentQuotaSettlements = grantId ? [{ grant_id: grantId, reserved_estimate: reservedEstimate,
     actual_deducted: 0n, ...(monthlyQuota ? { period_id: monthlyQuota.periodId, usage_id: monthlyQuota.usageId } : {}) }] : [];
-  let attempt: UpstreamAttempt;
-  try {
-    attempt = await deps.ledgerRepo.createAttempt({
-      ai_request_id: requestId,
-      enterprise_id: principal.enterpriseId,
-      attempt_no: state.attemptNo,
-      provider_resource_id: candidate.resourceId,
-      upstream_model: candidate.upstreamModel,
-    });
-    if (monthlyQuota) await new EmployeeQuotaRepository(deps.db).bindEmployeeQuotaAttempt({
-      enterpriseId: principal.enterpriseId, usageId: monthlyQuota.usageId, upstreamAttemptId: attempt.id,
-    });
-  } catch (error) {
-    await releaseAttemptReservations(context, candidate.resourceId, probeLease, grantId, reservedEstimate, leaseId, monthlyQuota);
-    if (!(error instanceof OperatingBillClosedError)) throw error;
-    await publishFailedRequest(context, state, "OPERATING_BILL_CLOSED", "operating_bill_closed");
-    reply.code(409).header("x-request-id", traceId).send({
-      error: {
-        message: "当前账期已结账，本次请求未访问上游",
-        type: "invalid_request_error",
-        code: "operating_bill_closed",
-        param: null,
-        retryable: false,
-        request_id: requestId,
-      },
-    });
+  const attempt = await createAndBindAttempt({
+    context, state, candidate, probeLease, grantId, reservedEstimate, leaseId, monthlyQuota,
+  });
+  if (!attempt) return { kind: "STOP", result: "RETURNED" };
+
+  if (!(await enforcePersonalAttemptDispatchGuard(context, state, {
+    candidate, attempt, grantId, reservedEstimate, leaseId, probeLease, monthlyQuota,
+  }))) {
     return { kind: "STOP", result: "RETURNED" };
   }
 
@@ -124,46 +406,9 @@ export async function prepareSelectedAttempt(
     deps.db, principal.enterpriseId, context.principalId, principal.keyId, body.model,
   );
   if (!keyStillAuthorized) {
-    await finalizeRejectedAttemptBeforeUpstream({
-      ledgerRepo: deps.ledgerRepo,
-      requestId,
-      enterpriseId: principal.enterpriseId,
-      principalId: context.principalId,
-      attemptId: attempt.id,
-      attemptNo: state.attemptNo,
-      resourceId: candidate.resourceId,
-      resourceMode: candidate.mode,
-      errorCode: "key_or_model_authorization_revoked",
-      attemptResult: {
-        http_status: 403,
-        response_committed: false,
-        finished_at: new Date(),
-        error_classification: "DOWNSTREAM_AUTH_OR_QUOTA",
-        error_code: "key_or_model_authorization_revoked",
-        switch_reason: null,
-      },
-      quotaSettlements: [
-        ...state.pendingQuotaSettlements,
-        ...currentQuotaSettlements,
-      ],
-      releaseLeaseIds: [...state.pendingLeaseIds, ...(leaseId ? [leaseId] : [])],
-      overage: state.requestOverage,
+    return handleKeyRevokedBeforeUpstream(context, state, {
+      candidate, attempt, currentQuotaSettlements, leaseId, probeLease,
     });
-    if (probeLease) {
-      await runBestEffort(request.log, "release revoked half-open probe", () =>
-        deps.poolRepo.releaseHalfOpenProbe(candidate.resourceId, probeLease.acquiredAt));
-    }
-    reply.code(403).header("x-request-id", traceId).send({
-      error: {
-        message: "Key 或模型授权在访问上游前已失效",
-        type: "authentication_error",
-        code: "key_or_model_authorization_revoked",
-        param: "model",
-        retryable: false,
-        request_id: requestId,
-      },
-    });
-    return { kind: "STOP", result: "RETURNED" };
   }
 
   const resourceConfig = context.candidateByInvocationKey.get(invocationCandidateKey(candidate));
@@ -231,51 +476,35 @@ export async function prepareSelectedAttempt(
     await finalizeDispatchCheckFailure(context, state, { candidate, attempt, grantId, reservedEstimate, leaseId, probeLease, monthlyQuota });
     return { kind: "STOP", result: "RETURNED" };
   }
-  if (dispatchBlock?.finalAction === "SWITCH" && dispatchBlock.switchTargetResourceId && state.attemptNo < context.maxAttempts) {
-    await persistRejectedAttemptBeforeUpstreamEvidence({ ledgerRepo: deps.ledgerRepo, requestId,
-      enterpriseId: principal.enterpriseId, principalId: context.principalId, attemptId: attempt.id,
-      attemptNo: state.attemptNo, resourceId: candidate.resourceId, resourceMode: candidate.mode,
-      attemptResult: { http_status: 409, response_committed: false, finished_at: new Date(),
-        error_classification: "DOWNSTREAM_AUTH_OR_QUOTA", error_code: "dispatch_reselected_before_upstream",
-        switch_reason: dispatchBlock.reasonCode },
-      quotaSettlements: currentQuotaSettlements,
-      releaseLeaseIds: leaseId ? [leaseId] : [],
-    });
-    if (probeLease) await runBestEffort(request.log, "release reselected probe", () =>
-      deps.poolRepo.releaseHalfOpenProbe(candidate.resourceId, probeLease.acquiredAt));
-    state.triedResourceIds.add(candidate.resourceId);
-    state.dispatchRecheckTarget = dispatchBlock.switchTargetResourceId;
-    state.dispatchSatisfiedSwitch = { policyId: dispatchBlock.matchedPolicy!.id,
-      policyVersion: dispatchBlock.matchedPolicy!.policyVersion, targetId: dispatchBlock.switchTargetResourceId };
-    return { kind: "STOP", result: "CONTINUE" };
-  }
   if (dispatchBlock) {
-    const statusCode = dispatchBlock.finalAction === "REJECT" ? 403 : 429;
-    await finalizeRejectedAttemptBeforeUpstream({ ledgerRepo: deps.ledgerRepo,
-      requestId, enterpriseId: principal.enterpriseId, principalId: context.principalId,
-      attemptId: attempt.id, attemptNo: state.attemptNo, resourceId: candidate.resourceId, resourceMode: candidate.mode,
-      errorCode: "dispatch_changed_before_upstream",
-      attemptResult: { http_status: statusCode, response_committed: false, finished_at: new Date(),
-        error_classification: "DOWNSTREAM_AUTH_OR_QUOTA", error_code: "dispatch_changed_before_upstream", switch_reason: null },
-      quotaSettlements: [...state.pendingQuotaSettlements,
-        ...currentQuotaSettlements],
-      releaseLeaseIds: [...state.pendingLeaseIds, ...(leaseId ? [leaseId] : [])], overage: state.requestOverage,
+    return handleAttemptDispatchBlock(context, state, {
+      dispatchBlock, candidate, attempt, currentQuotaSettlements, leaseId, probeLease,
     });
-    if (probeLease) await runBestEffort(request.log, "release dispatch rejected probe", () =>
-      deps.poolRepo.releaseHalfOpenProbe(candidate.resourceId, probeLease.acquiredAt));
-    reply.code(statusCode).header("x-request-id", traceId).send({ error: {
-      message: "当前时段调度策略禁止此调用，请稍后重试", type: "rate_limit_error",
-      code: "dispatch_changed_before_upstream", retryable: true, request_id: requestId,
-    } });
+  }
+  const frozenAuthorization = frozenMonthlyAuthorization(invocationAuthorization, monthlyQuota);
+  const budgetReservation = await acquirePersonalBudgetReservation(context, state, {
+    candidate,
+    attempt,
+    grantId,
+    reservedEstimate,
+    leaseId,
+    probeLease,
+    monthlyQuota,
+    invocationAuthorization: frozenAuthorization,
+    inputUpperBound,
+    effectiveMaxTokens,
+  });
+  if (!budgetReservation.ok) {
     return { kind: "STOP", result: "RETURNED" };
   }
+
   return {
     kind: "READY",
     value: {
       candidate,
       probeLease,
       resourceConfig,
-      invocationAuthorization: frozenMonthlyAuthorization(invocationAuthorization, monthlyQuota),
+      invocationAuthorization: frozenAuthorization,
       attempt,
       leaseId,
       grantId,
@@ -284,6 +513,11 @@ export async function prepareSelectedAttempt(
       reservedProjectedRemaining,
       resourceVersion,
       credentialVersion,
+      ...(inputUpperBound !== undefined ? { inputUpperBound } : {}),
+      ...(effectiveMaxTokens !== undefined ? { effectiveMaxTokens } : {}),
+      ...(budgetReservation.reservationId !== null
+        ? { spaceBudgetReservationId: budgetReservation.reservationId }
+        : {}),
     },
   };
 }

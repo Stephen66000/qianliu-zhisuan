@@ -58,9 +58,6 @@ export function registerGrantRoutes(app: FastifyInstance): void {
       if (!principal) {
         return reply.code(404).send({ error: "not_found", message: "主体不存在" });
       }
-      if (principal.type === "PERSONAL") {
-        return reply.code(409).send({ error: "invalid_state", message: "Space 个人主体不支持创建企业授权" });
-      }
       if (principal.status !== "ACTIVE" || principal.archived_at !== null) {
         return reply.code(409).send({
           error: "invalid_state",

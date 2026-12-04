@@ -7,6 +7,7 @@
 import { sql, type Kysely, type Selectable } from "kysely";
 import type { Database, PrincipalGrantTable } from "../kysely.js";
 import { PrincipalNotActiveError } from "./principal-repository.js";
+import { isIndividualQuotaPrincipalType } from "./space-managed-key.js";
 
 export type PrincipalGrant = Selectable<PrincipalGrantTable>;
 
@@ -49,10 +50,7 @@ export class GrantRepository {
         .forKeyShare()
         .executeTakeFirst();
       if (!principal) throw new PrincipalNotActiveError();
-      if (principal.type === "PERSONAL") {
-        throw new Error("个人主体不支持创建企业授权");
-      }
-      if (principal.type === "EMPLOYEE") {
+      if (isIndividualQuotaPrincipalType(principal.type)) {
         const policy = await trx.selectFrom("enterprise").select("employee_quota_monthly_from")
           .where("id", "=", input.enterprise_id).executeTakeFirstOrThrow();
         if (policy.employee_quota_monthly_from) throw new MonthlyQuotaRequiresPoolConfigurationError();

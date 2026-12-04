@@ -74,6 +74,7 @@ import type {
   SpacePrincipalBindingTable,
   SpaceProviderIsolationPolicyTable,
   SpaceRolloutAllowlistTable,
+  SpaceUnifiedBudgetReservationTable,
   SpaceUsageAttemptTable,
 } from "./kysely-space-tables.js";
 
@@ -174,6 +175,7 @@ export interface Database {
   space_entitlement_adjustment: SpaceEntitlementAdjustmentTable;
   space_circuit_breaker: SpaceCircuitBreakerTable;
   space_auth_invalidation_barrier: SpaceAuthInvalidationBarrierTable;
+  space_unified_budget_reservation: SpaceUnifiedBudgetReservationTable;
 }
 
 export function createKysely(databaseUrl?: string): Kysely<Database> {

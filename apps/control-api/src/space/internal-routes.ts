@@ -5,13 +5,15 @@ import {
   SPACE_DEFAULT_POLICY_VERSION,
   type SpaceAuthInvalidateRequest,
 } from "@qianliu/contracts";
-import type { SpaceStore } from "@qianliu/database";
-import { SpaceDomainError } from "@qianliu/domain";
+import { PostgresSpaceStore, type SpaceStore } from "@qianliu/database";
+import { SpaceDomainError, type SpaceLedgerBrandId } from "@qianliu/domain";
 import { z } from "zod";
 
 export interface SpaceInternalRouteDeps {
   store: SpaceStore;
   getConfig: () => SpaceConfig;
+  unifiedPrincipalMode?: boolean;
+  env?: NodeJS.ProcessEnv;
   onAuthInvalidate?: (req: SpaceAuthInvalidateRequest) => Promise<void> | void;
   nowFn?: () => Date;
 }
@@ -59,7 +61,7 @@ const UsageQuerySchema = z.object({
   issuer: z.string().min(1).max(255),
   account_id: z.string().min(1).max(128),
   period_month: z.string().regex(/^[0-9]{4}-[0-9]{2}$/u).optional(),
-  brand_id: z.enum(["deepseek", "zhipu"]).optional(),
+  brand_id: z.string().trim().min(1).max(64).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
   offset: z.coerce.number().int().min(0).optional(),
 });
@@ -93,6 +95,9 @@ export function registerSpaceInternalRoutes(
   deps: SpaceInternalRouteDeps,
 ): void {
   const nowFn = deps.nowFn ?? (() => new Date());
+  const isUnifiedMode = () =>
+    deps.unifiedPrincipalMode ??
+    (deps.env ?? process.env).SPACE_UNIFIED_PRINCIPAL_MODE !== "false";
 
   const handleError = (reply: FastifyReply, reqId: string, error: unknown) => {
     if (error instanceof SpaceDomainError) return sendSpaceInternalError(reply, reqId, error);
@@ -199,22 +204,30 @@ export function registerSpaceInternalRoutes(
       if (!cfg.spaceOperatingEnterpriseId) {
         throw new SpaceDomainError(503, "PERSISTENCE_UNAVAILABLE", "个人运营企业 ID 未配置");
       }
-      const res = await deps.store.getEntitlementsSnapshot({
+      const openConfig = {
+        spaceConsumptionEnabled: cfg.spaceConsumptionEnabled,
+        spaceEntitlementOpen: cfg.spaceEntitlementOpen,
+        grayscaleMode: cfg.spaceEntitlementGrayscaleMode,
+        capAccounts: cfg.spaceMonthlyClaimAccountCap,
+        policyVersion: SPACE_DEFAULT_POLICY_VERSION,
+      };
+      const baseInput = {
         enterpriseId: cfg.spaceOperatingEnterpriseId,
         issuer: parsed.data.issuer,
         accountId: parsed.data.account_id,
         periodMonth: parsed.data.period_month,
-        openConfig: {
-          spaceConsumptionEnabled: cfg.spaceConsumptionEnabled,
-          spaceEntitlementOpen: cfg.spaceEntitlementOpen,
-          grayscaleMode: cfg.spaceEntitlementGrayscaleMode,
-          capAccounts: cfg.spaceMonthlyClaimAccountCap,
-          policyVersion: SPACE_DEFAULT_POLICY_VERSION,
-        },
+        openConfig,
         poolBudgetReady: cfg.poolBudget !== null,
         estimatedWriteoffEnabled: cfg.estimatedWriteoffEnabled,
         now: nowFn(),
-      });
+      };
+      const res =
+        deps.store instanceof PostgresSpaceStore
+          ? await deps.store.getEntitlementsSnapshot({
+              ...baseInput,
+              unifiedPrincipalMode: isUnifiedMode(),
+            })
+          : await deps.store.getEntitlementsSnapshot(baseInput);
       return reply.code(200).header("x-request-id", reqId).send(res);
     } catch (error) {
       return handleError(reply, reqId, error);
@@ -236,23 +249,31 @@ export function registerSpaceInternalRoutes(
       if (!cfg.spaceOperatingEnterpriseId) {
         throw new SpaceDomainError(503, "PERSISTENCE_UNAVAILABLE", "个人运营企业 ID 未配置");
       }
-      const outcome = await deps.store.claimMonthlyEntitlements({
+      const openConfig = {
+        spaceConsumptionEnabled: cfg.spaceConsumptionEnabled,
+        spaceEntitlementOpen: cfg.spaceEntitlementOpen,
+        grayscaleMode: cfg.spaceEntitlementGrayscaleMode,
+        capAccounts: cfg.spaceMonthlyClaimAccountCap,
+        policyVersion: SPACE_DEFAULT_POLICY_VERSION,
+      };
+      const baseInput = {
         enterpriseId: cfg.spaceOperatingEnterpriseId,
         issuer: parsed.data.issuer,
         accountId: parsed.data.account_id,
         idempotencyKey: parsed.data.idempotency_key,
         expectedPeriodMonth: parsed.data.expected_period_month,
-        openConfig: {
-          spaceConsumptionEnabled: cfg.spaceConsumptionEnabled,
-          spaceEntitlementOpen: cfg.spaceEntitlementOpen,
-          grayscaleMode: cfg.spaceEntitlementGrayscaleMode,
-          capAccounts: cfg.spaceMonthlyClaimAccountCap,
-          policyVersion: SPACE_DEFAULT_POLICY_VERSION,
-        },
+        openConfig,
         poolBudgetReady: cfg.poolBudget !== null,
         estimatedWriteoffEnabled: cfg.estimatedWriteoffEnabled,
         now: nowFn(),
-      });
+      };
+      const outcome =
+        deps.store instanceof PostgresSpaceStore
+          ? await deps.store.claimMonthlyEntitlements({
+              ...baseInput,
+              unifiedPrincipalMode: isUnifiedMode(),
+            })
+          : await deps.store.claimMonthlyEntitlements(baseInput);
       return reply.code(outcome.httpStatus).header("x-request-id", reqId).send(outcome.body);
     } catch (error) {
       return handleError(reply, reqId, error);
@@ -277,25 +298,33 @@ export function registerSpaceInternalRoutes(
       if (!cfg.spaceOperatingEnterpriseId) {
         throw new SpaceDomainError(503, "PERSISTENCE_UNAVAILABLE", "个人运营企业 ID 未配置");
       }
-      const res = await deps.store.getPersonalUsage({
+      const openConfig = {
+        spaceConsumptionEnabled: cfg.spaceConsumptionEnabled,
+        spaceEntitlementOpen: cfg.spaceEntitlementOpen,
+        grayscaleMode: cfg.spaceEntitlementGrayscaleMode,
+        capAccounts: cfg.spaceMonthlyClaimAccountCap,
+        policyVersion: SPACE_DEFAULT_POLICY_VERSION,
+      };
+      const baseInput = {
         enterpriseId: cfg.spaceOperatingEnterpriseId,
         issuer: parsed.data.issuer,
         accountId: parsed.data.account_id,
         periodMonth: parsed.data.period_month,
-        brandId: parsed.data.brand_id,
+        brandId: parsed.data.brand_id as SpaceLedgerBrandId | undefined,
         limit: parsed.data.limit,
         offset: parsed.data.offset,
-        openConfig: {
-          spaceConsumptionEnabled: cfg.spaceConsumptionEnabled,
-          spaceEntitlementOpen: cfg.spaceEntitlementOpen,
-          grayscaleMode: cfg.spaceEntitlementGrayscaleMode,
-          capAccounts: cfg.spaceMonthlyClaimAccountCap,
-          policyVersion: SPACE_DEFAULT_POLICY_VERSION,
-        },
+        openConfig,
         poolBudgetReady: cfg.poolBudget !== null,
         estimatedWriteoffEnabled: cfg.estimatedWriteoffEnabled,
         now: nowFn(),
-      });
+      };
+      const res =
+        deps.store instanceof PostgresSpaceStore
+          ? await deps.store.getPersonalUsage({
+              ...baseInput,
+              unifiedPrincipalMode: isUnifiedMode(),
+            })
+          : await deps.store.getPersonalUsage(baseInput);
       return reply.code(200).header("x-request-id", reqId).send(res);
     } catch (error) {
       return handleError(reply, reqId, error);
