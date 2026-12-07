@@ -27,6 +27,8 @@ export interface CompanyWeeklyReportData {
   monthQuotaTotal: string;   // e.g. "500.0"（本月总 Token 额度，万/亿）
   monthConsumedTokens?: string;
   monthQuotaRemaining: string; // e.g. "371.5"（剩余 Token 总量，万/亿）
+  quotaByBasis?: { label: string; allocation: string; usageRate?: string; remaining?: string }[];
+  showWeeklyQuota?: boolean;
   totalRequests: string;  // e.g. "10,450"
   totalTokens: string;    // e.g. "384.3"
   dailyAvgTokens: string; // e.g. "54.9"

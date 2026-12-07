@@ -13,6 +13,7 @@ export function generateCompanyUsageSvg(data: CompanyWeeklyReportData): string {
   const monthly = Boolean(data.reportMonth);
   if (monthly && !data.monthTokenUsageRate) throw new Error("MONTHLY_USAGE_RATE_REQUIRED");
   const usageRate = data.monthTokenUsageRate ?? "待核";
+  const showQuota = monthly || data.showWeeklyQuota !== false;
   const cardWidth = 540;
   const SAFE_MARGIN_Y = 56;
 
@@ -21,7 +22,7 @@ export function generateCompanyUsageSvg(data: CompanyWeeklyReportData): string {
 
   // 测量 4 大主区块的固有高度：
   // Block 1: 顶栏组合（标题 20px + 间距 40px + 2 行大数字 46px + 行距 26px + 46px）= 178px
-  const hBlock1 = 178;
+  const hBlock1 = showQuota ? 178 : 106;
   // Block 2: 全员使用量表格（区块标题 20px + 表头 16px + 用户数据行）
   const userRowStep = 24;
   const userRowCount = Math.min(data.topUsers.length, 7);
@@ -47,7 +48,7 @@ export function generateCompanyUsageSvg(data: CompanyWeeklyReportData): string {
   const b1Top = topSafe;
   const headerY = b1Top + 20;
   const kpiTopY = headerY + 40; // 与标题拉开舒适开间
-  const kpiRowStep = 72; // 两行大数字的行距（单行槽位 46px + 行间呼吸 26px）
+  const kpiRowStep = showQuota ? 72 : 0;
 
   // 分割线 1
   const div1Y = b1Top + hBlock1 + sectionGap / 2;
@@ -153,15 +154,23 @@ export function generateCompanyUsageSvg(data: CompanyWeeklyReportData): string {
   const monthRemainingClean = data.monthQuotaRemaining.replace(/\s*万$/, "").replace(/\s*亿$/, "");
   const monthRemainingUnit = data.monthQuotaRemaining.includes("亿") ? "亿" : data.monthQuotaRemaining.includes("万") ? "万" : "";
 
-  return `
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${cardWidth} ${cardHeight}" width="${cardWidth}" height="${cardHeight}">
-  <!-- Pure White Background -->
-  <rect x="0" y="0" width="${cardWidth}" height="${cardHeight}" fill="#FFFFFF"/>
-
-  <g transform="${frame.transform}" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', sans-serif">
-    <!-- Block 1: 顶栏小结 (标题 + 6大数字 2×3) -->
-    <text x="87" y="${headerY}" font-size="20" font-weight="700" fill="#172033">${escapeXml(data.enterpriseName)} · Token使用量${monthly ? "月报" : "周报"}<tspan dx="12" font-size="12" font-weight="600" fill="#417EE0">${escapeXml((data.reportMonth ?? data.dateRange).replace(/\s+/g, ""))}</tspan></text>
-
+  const quotaColumns = [
+    { x: 87, label: "当月分配额度", field: "allocation" },
+    { x: 202, label: "当月额度使用率", field: "usageRate" },
+    { x: 320, label: "剩余额度", field: "remaining" },
+  ] as const;
+  const quotaBasisSvg = quotaColumns.map(column => {
+    const rows = data.quotaByBasis?.flatMap((row, index) => {
+      const value = row[column.field];
+      return value ? [`<text x="0" y="${20 + index * 19}" font-size="10" fill="#7D8FA4">${escapeXml(row.label)} <tspan dx="4" font-size="13" font-weight="700" fill="#172033">${escapeXml(value)}</tspan></text>`] : [];
+    }) ?? [];
+    if (!rows.length) return "";
+    return `<g transform="translate(${column.x}, ${kpiTopY})">
+      <text x="0" y="0" font-size="10.5" font-weight="500" fill="#7D8FA4">${column.label}</text>
+      ${rows.join("")}
+    </g>`;
+  }).join("");
+  const legacyQuotaSvg = `
     <!-- 第 1 行：月度额度视角（本月总 Token / Token 消耗总量 / 剩余 Token 总量） -->
     <g transform="translate(87, ${kpiTopY})">
       <text x="0" y="0" font-size="10.5" font-weight="500" fill="#7D8FA4">当月分配额度</text>
@@ -177,6 +186,20 @@ export function generateCompanyUsageSvg(data: CompanyWeeklyReportData): string {
       <text x="0" y="0" font-size="10.5" font-weight="500" fill="#7D8FA4">${monthly ? "月末剩余额度" : "剩余额度"}</text>
       <text x="0" y="28" font-size="21" font-weight="700" fill="#172033">${escapeXml(monthRemainingClean)} <tspan font-size="15" font-weight="500" fill="#7D8FA4">${monthRemainingUnit}</tspan></text>
     </g>
+
+`;
+
+  return `
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${cardWidth} ${cardHeight}" width="${cardWidth}" height="${cardHeight}">
+  <!-- Pure White Background -->
+  <rect x="0" y="0" width="${cardWidth}" height="${cardHeight}" fill="#FFFFFF"/>
+
+  <g transform="${frame.transform}" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', sans-serif">
+    <!-- Block 1: 顶栏小结 (标题 + 6大数字 2×3) -->
+    <text x="87" y="${headerY}" font-size="20" font-weight="700" fill="#172033">${escapeXml(data.enterpriseName)} · Token使用量${monthly ? "月报" : "周报"}<tspan dx="12" font-size="12" font-weight="600" fill="#417EE0">${escapeXml((data.reportMonth ?? data.dateRange).replace(/\s+/g, ""))}</tspan></text>
+
+    <!-- 第 1 行：月度额度 -->
+    ${showQuota ? (data.quotaByBasis?.length ? quotaBasisSvg : legacyQuotaSvg) : ""}
 
     <!-- 第 2 行：本周用量视角（全周总请求次数 / 全周 Token 消耗总量 / 团队日均使用量） -->
     <g transform="translate(87, ${kpiTopY + kpiRowStep})">

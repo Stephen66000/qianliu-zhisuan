@@ -4,7 +4,7 @@ import { employeeQuotaBalance, employeeQuotaMonth } from "@qianliu/domain";
 import { formatTokenVolume } from "./format-utils.js";
 import { queryModelUsageForRange } from "./model-facts.js";
 
-export interface ReportQuotaRow { provider: string; basis: string; detail: string }
+export interface ReportQuotaRow { provider: string; basis: string; detail: string; confirmed?: boolean }
 export interface ReportQuotaView {
   scopeLabel: string; statusLabel: string; policyLabel: string; asOfLabel: string; periodKey: string;
   rows: ReportQuotaRow[];
@@ -41,13 +41,15 @@ export async function readEmployeeReportFacts(db: Kysely<Database>, input: {
       .where("g.created_at", "<", end).where("g.valid_from", "<", end).execute();
     const monthlySchema = await sql<{ present: boolean }>`SELECT to_regclass('principal_quota_period') IS NOT NULL AS present`.execute(trx);
     const periods = monthlySchema.rows[0]?.present
-      ? await readQuotaPeriodsInTransaction(trx, { enterpriseId: input.enterpriseId, periodKey: cutoff.periodKey, asOf: end }) : [];
+      ? await readQuotaPeriodsInTransaction(trx, { enterpriseId: input.enterpriseId,
+        periodKey: cutoff.periodKey, asOf: end, separateUnbilledFailures: input.period === "WEEK" }) : [];
     const scopedGrants = grants.filter(grant => grant.updated_at >= end
       || (grant.status === "ACTIVE" && (grant.valid_until === null || grant.valid_until >= end)));
     // Prefer proven month-end limits once monthly accounts exist. Never fill missing
     // monthly facts with mutable grants; legacy months retain the established KPI contract.
-    const monthlyAllocationKnown = periods.every(period => period.quality === "COMPLETE")
-      && scopedGrants.every(grant => periods.some(period => period.principal_id === grant.principal_id && period.provider === grant.provider));
+    const allPoolsPresent = scopedGrants.every(grant =>
+      periods.some(period => period.principal_id === grant.principal_id && period.provider === grant.provider));
+    const monthlyAllocationKnown = periods.every(period => period.quality === "COMPLETE") && allPoolsPresent;
     const companyWeek = input.period === "WEEK" && input.includeCompanyWeekQuota;
     const companyMonthlyAllocation = input.period !== "MONTH" && !companyWeek ? null : periods.length
       ? monthlyAllocationKnown ? periods.reduce((sum, period) => sum + BigInt(period.limit_value), 0n).toString() : null
@@ -113,7 +115,7 @@ export async function readEmployeeReportFacts(db: Kysely<Database>, input: {
           if (incomplete) unknown++;
           if (!incomplete && overage > 0n) overageCount++;
           const volume = (value: bigint) => formatTokenVolume(Number(value));
-          return { provider, basis: basis === "RAW_TOKEN" ? "实际 Token" : "套餐折算额度",
+          return { provider, basis: basis === "RAW_TOKEN" ? "实际 Token" : "套餐折算额度", confirmed: !incomplete,
             detail: incomplete ? `已证使用 ${volume(used)} · 预占 ${volume(reserved)} · 余额待核 / 暂定`
               : `分配 ${volume(limit)} · 已用 ${volume(used)} · ${overage > 0n ? `超额 ${volume(overage)}` : `可用 ${volume(available)}`}` };
         });
@@ -134,6 +136,8 @@ export async function readEmployeeReportFacts(db: Kysely<Database>, input: {
     return { factVersion: "employee-report-v2", generatedAt: generatedAt.toISOString(), scope: { type: "EMPLOYEE" as const, enterpriseId: input.enterpriseId },
       snapshotMetadata: { factVersion: "employee-report-v2", generatedAt: generatedAt.toISOString(), scope: "EMPLOYEE" as const,
         timezone: input.timezone, quotaPeriodKey: cutoff.periodKey, quotaAsOf: end.toISOString(), provenance: "repeatable-read;activity=settled-successful-employee;quota=attempt-reservation-month" },
-      overview, models, companyMonthlyAllocation, companyMonthToDateTokens, quota: quotaForPrincipal(), quotaForPrincipal, personal, provenance: "repeatable-read;activity=settled-successful-employee;quota=attempt-reservation-month" };
+      overview, models, companyMonthlyAllocation, companyMonthToDateTokens,
+      weeklyQuotaPeriods: companyWeek && allPoolsPresent ? periods : [],
+      quota: quotaForPrincipal(), quotaForPrincipal, personal, provenance: "repeatable-read;activity=settled-successful-employee;quota=attempt-reservation-month" };
   });
 }

@@ -224,6 +224,8 @@ export async function runCompanyWeeklyReport(
     monthQuotaTotal: presentation.monthQuotaTotal,
     monthTokenUsageRate: presentation.monthTokenUsageRate,
     monthQuotaRemaining: presentation.monthQuotaRemaining,
+    quotaByBasis: presentation.quotaByBasis,
+    showWeeklyQuota: presentation.showWeeklyQuota,
     totalModels: facts.models.totalModels,
     totalRequests: presentation.totalRequests,
     totalTokens: formatTokenVolume(totalTokens),
@@ -558,7 +560,9 @@ export async function runPersonalWeeklyReports(
     const topModelName = personFacts?.model;
 
     const personalQuota = facts.quotaForPrincipal(principalId);
-    const remainingQuotaValue = personalQuota.statusLabel;
+    const visibleQuotaRows = monthly ? personalQuota.rows : personalQuota.rows.filter(row => row.confirmed);
+    const remainingQuotaValue = monthly ? personalQuota.statusLabel
+      : visibleQuotaRows.length ? `已确认 ${visibleQuotaRows.length} 个额度池` : null;
 
     const metrics = [
       {
@@ -577,11 +581,11 @@ export async function runPersonalWeeklyReports(
         label: "最晚请求时间",
         value: latestTime,
       },
-      {
-        label: `额度${personalQuota.asOfLabel}`,
-        value: remainingQuotaValue,
-      },
     ];
+
+    if (remainingQuotaValue) {
+      metrics.push({ label: `额度${personalQuota.asOfLabel}`, value: remainingQuotaValue });
+    }
 
     if (monthly) {
       for (const row of personalQuota.rows) {
@@ -612,9 +616,9 @@ export async function runPersonalWeeklyReports(
       `⚡ ${monthly ? "月" : "周"}总消耗：${formatTokenVolume(tokens)}`,
       `📈 日均用量：${formatTokenVolume(tokens / divisor, { isDailyAvg: true })}`,
       `⏱ 最晚请求：${latestTime}`,
-      `额度${personalQuota.asOfLabel}：${remainingQuotaValue}`,
-      ...personalQuota.rows.map(row => `${row.provider}（${row.basis}）：${row.detail}`),
-      "成功请求统计；额度包含失败实耗，按预占归属月计量。",
+      ...(remainingQuotaValue ? [`额度${personalQuota.asOfLabel}：${remainingQuotaValue}`] : []),
+      ...visibleQuotaRows.map(row => `${row.provider}（${row.basis}）：${row.detail}`),
+      monthly ? "成功请求统计；额度包含失败实耗，按预占归属月计量。" : "仅展示已确认的用量及额度。",
       "━━━━━━━━━━━━━━━━━━",
       "专属记录已送达，快打开看看吧！",
     ].join("\n");

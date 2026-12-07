@@ -5,6 +5,44 @@ export interface ReadEmployeeQuotaPeriodsInput {
   principalIds?: string[];
   periodKey: string;
   asOf?: Date;
+  separateUnbilledFailures?: boolean;
+}
+
+type QuotaPeriodRead = EmployeeQuotaPeriod & {
+  limitAtCutoffKnown?: boolean;
+};
+
+/** Weekly display only. Keep the original failure, settlement and reservation records. */
+async function unbilledFailures(db: QuotaDb, enterpriseId: string, periodIds: string[], cutoff: Date) {
+  if (!periodIds.length) return new Set<string>();
+  const result = await db.selectFrom("principal_quota_usage as x")
+    .innerJoin("ai_request as r", join => join.onRef("r.id", "=", "x.request_id")
+      .onRef("r.enterprise_id", "=", "x.enterprise_id"))
+    .innerJoin("principal_quota_period as q", join => join.onRef("q.id", "=", "x.period_id")
+      .onRef("q.enterprise_id", "=", "x.enterprise_id"))
+    .select("x.id")
+    .where("x.enterprise_id", "=", enterpriseId)
+    .where("x.period_id", "in", periodIds)
+    .where("x.created_at", "<", cutoff)
+    .where("x.status", "=", "UNKNOWN")
+    .where("x.actual", "is", null)
+    .where("r.status", "=", "FAILED")
+    .where(({ not, exists, selectFrom }) => not(exists(
+      selectFrom("ledger_line as l").select("l.id")
+        .whereRef("l.enterprise_id", "=", "x.enterprise_id")
+        .whereRef("l.ai_request_id", "=", "x.request_id")
+        .whereRef("l.upstream_attempt_id", "=", "x.upstream_attempt_id")
+        .where(({ or, eb }) => or([
+          eb("l.api_cost", ">", "0"),
+          eb("l.deducted_quota", ">", 0n),
+          eb("l.raw_input_tokens", ">", 0n),
+          eb("l.raw_output_tokens", ">", 0n),
+          eb("l.raw_cache_tokens", ">", 0n),
+          eb("l.raw_reasoning_tokens", ">", 0n),
+        ])),
+    )))
+    .execute();
+  return new Set(result.map(row => row.id));
 }
 function objectValue(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -65,7 +103,7 @@ async function readPolicyAtCutoff(
 export async function readQuotaPeriodsInTransaction(
   db: QuotaDb,
   input: ReadEmployeeQuotaPeriodsInput,
-): Promise<EmployeeQuotaPeriod[]> {
+): Promise<QuotaPeriodRead[]> {
   if (input.principalIds?.length === 0) return [];
   let query = db
     .selectFrom("principal_quota_period")
@@ -87,40 +125,45 @@ export async function readQuotaPeriodsInTransaction(
     .execute();
   if (!input.asOf) return rows;
   const cutoff = input.asOf;
+  const cutoffRows = rows.filter(row => row.created_at < cutoff);
+  const failures = input.separateUnbilledFailures
+    ? await unbilledFailures(db, input.enterpriseId, cutoffRows.map(row => row.id), cutoff)
+    : new Set<string>();
   // Current materialized limits can only be used if they existed at the business cutoff.
   // Otherwise require a typed audit snapshot; missing historical policy remains UNKNOWN.
   return Promise.all(
-    rows
-      .filter((row) => row.created_at < cutoff)
-      .map(async (row) => {
-        const usages = await db
-          .selectFrom("principal_quota_usage")
-          .selectAll()
-          .where("enterprise_id", "=", input.enterpriseId)
-          .where("period_id", "=", row.id)
-          .where("created_at", "<", cutoff)
-          .execute();
-        let used = 0n,
-          reserved = 0n;
-        const historicalPolicy = await readPolicyAtCutoff(db, row, cutoff);
-        let quality: "COMPLETE" | "UNKNOWN" = historicalPolicy
-          ? "COMPLETE"
-          : "UNKNOWN";
-        for (const usage of usages) {
-          // Attribution is by reservation time; late settlement is known at fact-read time.
-          if (usage.actual !== null) used += BigInt(usage.actual);
-          else {
-            reserved += BigInt(usage.estimate);
-            quality = "UNKNOWN";
-          }
+    cutoffRows.map(async (row) => {
+      const usages = await db
+        .selectFrom("principal_quota_usage")
+        .selectAll()
+        .where("enterprise_id", "=", input.enterpriseId)
+        .where("period_id", "=", row.id)
+        .where("created_at", "<", cutoff)
+        .execute();
+      let used = 0n,
+        reserved = 0n;
+      const historicalPolicy = await readPolicyAtCutoff(db, row, cutoff);
+      let quality: "COMPLETE" | "UNKNOWN" = historicalPolicy
+        ? "COMPLETE"
+        : "UNKNOWN";
+      for (const usage of usages) {
+        // Attribution is by reservation time; late settlement is known at fact-read time.
+        if (usage.actual !== null) used += BigInt(usage.actual);
+        else if (!failures.has(usage.id)) {
+          reserved += BigInt(usage.estimate);
+          quality = "UNKNOWN";
         }
-        return {
-          ...row,
-          ...historicalPolicy,
-          used_value: used,
-          reserved_value: reserved,
-          quality,
-        };
-      }),
+      }
+      return {
+        ...row,
+        ...historicalPolicy,
+        used_value: used,
+        reserved_value: reserved,
+        quality,
+        ...(input.separateUnbilledFailures ? {
+          limitAtCutoffKnown: historicalPolicy !== null,
+        } : {}),
+      };
+    }),
   );
 }

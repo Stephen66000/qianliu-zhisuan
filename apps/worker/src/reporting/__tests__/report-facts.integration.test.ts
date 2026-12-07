@@ -78,17 +78,20 @@ describe("employee report frozen facts", () => {
     expect(reportFacts.companyMonthToDateTokens).toBe("15000000");
     const company = await runCompanyWeeklyReport(input);
     const personal = await runPersonalWeeklyReports({ ...input, userPersonId: "欧阳测试长姓名成员" });
-    expect(company.dateRange).toBe("10.26 - 11.1"); expect(company.summaryText).toContain("截至11月1日");
+    expect(company.dateRange).toBe("10.26 - 11.1");
+    expect(reportFacts.quota.asOfLabel).toBe("截至11月1日");
+    expect(company.summaryText).not.toContain("待核");
+    expect(company.svg).not.toContain("当月分配额度");
     expect(company.svg).toContain("共 5 个，展示 Top3");
     const report = personal[0]!;
     expect(report.svg).toContain('viewBox="47 65 446 635" width="540" height="769"');
     expect(report.svg).toContain("一周小结 10.26 - 11.1");
     expect(report.svg).toContain("核心主力模型");
-    expect(report.svg).toContain("截至11月1日");
-    expect(report.svg).toContain("历史余额待核账");
+    expect(report.svg).not.toContain("截至11月1日");
+    expect(report.svg).not.toContain("历史余额待核账");
     for (const row of reportFacts.quotaForPrincipal(employee).rows) {
       expect(report.svg).not.toContain(`${row.provider} · ${row.basis}`);
-      expect(report.summaryText).toContain(`${row.provider}（${row.basis}）：${row.detail}`);
+      expect(report.summaryText).not.toContain(`${row.provider}（${row.basis}）：${row.detail}`);
     }
     expect(company.svg).not.toContain("18.1"); expect(company.svg).not.toContain("project-provider");
     const quotaBefore = await db.selectFrom("principal_quota_period").selectAll().where("enterprise_id", "=", enterpriseId).execute();
@@ -133,8 +136,11 @@ describe("employee report frozen facts", () => {
     expect(facts.quota.rows.find(row => row.provider === "kimi")!.detail).toContain("预占 500.0 万");
     const company = await runCompanyWeeklyReport(input);
     const personal = await runPersonalWeeklyReports({ ...input, userPersonId: "欧阳测试长姓名成员" });
-    expect(company.summaryText).toContain("当月分配额度：待核");
-    expect(personal[0]!.summaryText).toContain(facts.quota.statusLabel);
+    expect(company.summaryText).toContain("实际 Token：分配 1.0 亿 · 使用率 120.0%");
+    expect(company.summaryText).toMatch(/套餐折算：分配 2\.0 亿(?:\n|$)/);
+    expect(company.summaryText).not.toContain("待核");
+    expect(personal[0]!.summaryText).toContain("已确认 2 个额度池");
+    expect(personal[0]!.summaryText).not.toContain("待核");
     for (const row of facts.quota.rows) { expect(company.svg).not.toContain(row.detail); expect(company.summaryText).not.toContain(row.detail); }
     const directory = fileURLToPath(new URL("../../../../../V4/Evidence/EMPLOYEE-QUOTA-REPORTING-20261101/reporting/", import.meta.url));
     await writeFile(resolve(directory, "synthetic-monthly-quota-company.png"), company.pngBuffer!);
@@ -216,4 +222,65 @@ describe("employee report frozen facts", () => {
     } finally { await db.schema.alterTable("isolated_monthly_period_not_installed").renameTo("principal_quota_period").execute(); }
   });
 
+  it("excludes unbilled failed requests from weekly quotas but preserves measured and original facts", async () => {
+    const when = new Date("2026-11-01T13:00:00+08:00");
+    const vendor = await db.insertInto("provider").values({
+      enterprise_id: enterpriseId, code: "deepseek", name: "DeepSeek", adapter_type: "deepseek",
+    }).returning("id").executeTakeFirstOrThrow();
+    const resource = await db.insertInto("provider_resource").values({
+      enterprise_id: enterpriseId, provider_id: vendor.id, name: "DeepSeek", mode: "API", credential_type: "API_KEY",
+    }).returning("id").executeTakeFirstOrThrow();
+    const period = await db.selectFrom("principal_quota_period").select("id")
+      .where("enterprise_id", "=", enterpriseId).where("principal_id", "=", employee)
+      .where("provider", "=", "deepseek").executeTakeFirstOrThrow();
+    const grant = await db.selectFrom("principal_grant").select("id")
+      .where("enterprise_id", "=", enterpriseId).where("principal_id", "=", employee)
+      .where("provider", "=", "deepseek").executeTakeFirstOrThrow();
+    async function addFailure(status: number, actual: bigint | null, cost: string | null) {
+      const request = randomUUID();
+      await db.insertInto("ai_request").values({
+        id: request, enterprise_id: enterpriseId, principal_id: employee, principal_key_id: key,
+        protocol: "OPENAI_CHAT", unified_model: "DeepSeek V3", status: "FAILED", started_at: when, finished_at: when,
+      }).execute();
+      const attempt = await db.insertInto("upstream_attempt").values({
+        enterprise_id: enterpriseId, ai_request_id: request, attempt_no: 1, provider_resource_id: resource.id,
+        upstream_model: "DeepSeek V3", http_status: status, started_at: when, finished_at: when,
+      }).returning("id").executeTakeFirstOrThrow();
+      const event = await db.insertInto("usage_event").values({
+        enterprise_id: enterpriseId, ai_request_id: request, upstream_attempt_id: attempt.id,
+        provider_resource_id: resource.id, input_tokens: actual ?? 0n, usage_quality: "UNKNOWN", dedup_key: randomUUID(),
+      }).returning("id").executeTakeFirstOrThrow();
+      await db.insertInto("ledger_line").values({
+        enterprise_id: enterpriseId, ai_request_id: request, upstream_attempt_id: attempt.id, usage_event_id: event.id,
+        principal_id: employee, provider_resource_id: resource.id, resource_mode: "API", raw_input_tokens: actual ?? 0n,
+        raw_output_tokens: 0n, raw_cache_tokens: 0n, deducted_quota: null, api_cost: cost,
+        usage_quality: "UNKNOWN", settled_at: when,
+      }).execute();
+      return db.insertInto("principal_quota_usage").values({
+        enterprise_id: enterpriseId, request_id: request, attempt_no: 1, upstream_attempt_id: attempt.id,
+        period_id: period.id, grant_id: grant.id, grant_version: 1, quota_basis: "RAW_TOKEN",
+        estimate: 10000n, actual, status: actual === null ? "UNKNOWN" : "SETTLED",
+        created_at: when, settled_at: actual === null ? null : when,
+      }).returning("id").executeTakeFirstOrThrow();
+    }
+    const rejected = await addFailure(402, null, null);
+    await addFailure(504, null, null);
+    await addFailure(500, 10_000_000n, null);
+    const input = { db, enterpriseId, kekBase64: "unused", targetDate: when, now, dryRun: true };
+    const company = await runCompanyWeeklyReport(input);
+    expect(company.summaryText).toContain("实际 Token：分配 1.0 亿 · 使用率 130.0% · 余额 -3000.0 万");
+    expect(company.summaryText).not.toContain("扣减待确认");
+    expect(company.svg).not.toContain("扣减待确认");
+    expect(company.svg).toContain("130.0%");
+    expect(company.pngBuffer!.readUInt32BE(16)).toBe(1080);
+    const raw = await db.selectFrom("principal_quota_usage").select(["status", "actual"])
+      .where("id", "=", rejected.id).executeTakeFirstOrThrow();
+    expect(raw).toEqual({ status: "UNKNOWN", actual: null });
+
+    // A failed attempt with positive billing cannot be treated as an unbilled failure.
+    await addFailure(500, null, "0.12");
+    const withBilledFailure = await runCompanyWeeklyReport(input);
+    expect(withBilledFailure.summaryText).toMatch(/实际 Token：分配 1\.0 亿(?:\n|$)/);
+    expect(withBilledFailure.summaryText).not.toContain("待核");
+  });
 });
