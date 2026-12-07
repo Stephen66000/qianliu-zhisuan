@@ -75,7 +75,6 @@ describe("employee report frozen facts", () => {
       enterpriseId, period: "WEEK", timezone: "Asia/Shanghai", anchor: input.targetDate, now, includeCompanyWeekQuota: true,
     });
     expect(reportFacts.overview.metrics.realTokens).toBe("35000000");
-    expect(reportFacts.companyMonthToDateTokens).toBe("15000000");
     const company = await runCompanyWeeklyReport(input);
     const personal = await runPersonalWeeklyReports({ ...input, userPersonId: "欧阳测试长姓名成员" });
     expect(company.dateRange).toBe("10.26 - 11.1");
@@ -136,8 +135,11 @@ describe("employee report frozen facts", () => {
     expect(facts.quota.rows.find(row => row.provider === "kimi")!.detail).toContain("预占 500.0 万");
     const company = await runCompanyWeeklyReport(input);
     const personal = await runPersonalWeeklyReports({ ...input, userPersonId: "欧阳测试长姓名成员" });
-    expect(company.summaryText).toContain("实际 Token：分配 1.0 亿 · 使用率 120.0%");
-    expect(company.summaryText).toMatch(/套餐折算：分配 2\.0 亿(?:\n|$)/);
+    expect(company.summaryText).toContain("当月分配额度：3.0 亿");
+    expect(company.summaryText).toContain("本周使用率：11.7%");
+    expect(company.summaryText).toContain("扣除本周用量后余额：2.7 亿");
+    expect(company.summaryText).not.toContain("套餐折算");
+    expect(company.svg).not.toContain("套餐折算");
     expect(company.summaryText).not.toContain("待核");
     expect(personal[0]!.summaryText).toContain("已确认 2 个额度池");
     expect(personal[0]!.summaryText).not.toContain("待核");
@@ -268,10 +270,17 @@ describe("employee report frozen facts", () => {
     await addFailure(500, 10_000_000n, null);
     const input = { db, enterpriseId, kekBase64: "unused", targetDate: when, now, dryRun: true };
     const company = await runCompanyWeeklyReport(input);
-    expect(company.summaryText).toContain("实际 Token：分配 1.0 亿 · 使用率 130.0% · 余额 -3000.0 万");
+    expect(company.summaryText).toContain("当月分配额度：3.0 亿");
+    expect(company.summaryText).toContain("本周使用率：11.7%");
+    expect(company.summaryText).toContain("扣除本周用量后余额：2.7 亿");
+    const read = () => readEmployeeReportFacts(db, { enterpriseId, period: "WEEK", timezone: "Asia/Shanghai", anchor: when, now });
+    const facts = await read();
+    expect(facts.quotaForPrincipal(employee).rows.find(row => row.provider === "deepseek")).toMatchObject({
+      confirmed: true, detail: "分配 1.0 亿 · 已用 1.3 亿 · 超额 3000.0 万",
+    });
     expect(company.summaryText).not.toContain("扣减待确认");
     expect(company.svg).not.toContain("扣减待确认");
-    expect(company.svg).toContain("130.0%");
+    expect(company.svg).toContain("11.7");
     expect(company.pngBuffer!.readUInt32BE(16)).toBe(1080);
     const raw = await db.selectFrom("principal_quota_usage").select(["status", "actual"])
       .where("id", "=", rejected.id).executeTakeFirstOrThrow();
@@ -280,7 +289,8 @@ describe("employee report frozen facts", () => {
     // A failed attempt with positive billing cannot be treated as an unbilled failure.
     await addFailure(500, null, "0.12");
     const withBilledFailure = await runCompanyWeeklyReport(input);
-    expect(withBilledFailure.summaryText).toMatch(/实际 Token：分配 1\.0 亿(?:\n|$)/);
+    expect(withBilledFailure.summaryText).toBe(company.summaryText);
+    expect((await read()).quotaForPrincipal(employee).rows.find(row => row.provider === "deepseek")?.confirmed).toBe(false);
     expect(withBilledFailure.summaryText).not.toContain("待核");
   });
 });

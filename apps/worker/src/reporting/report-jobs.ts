@@ -224,7 +224,6 @@ export async function runCompanyWeeklyReport(
     monthQuotaTotal: presentation.monthQuotaTotal,
     monthTokenUsageRate: presentation.monthTokenUsageRate,
     monthQuotaRemaining: presentation.monthQuotaRemaining,
-    quotaByBasis: presentation.quotaByBasis,
     showWeeklyQuota: presentation.showWeeklyQuota,
     totalModels: facts.models.totalModels,
     totalRequests: presentation.totalRequests,

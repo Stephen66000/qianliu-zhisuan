@@ -131,8 +131,8 @@ describe("SVG Templates & PNG Rendering Pipeline", () => {
     expect(svg).toContain("仟流智算创新科技 · Token使用量周报");
     expect(svg).toContain("9.7-9.13");
     expect(svg).toContain("当月分配额度");
-    expect(svg).toContain("当月Token使用率");
-    expect(svg).toContain("剩余额度");
+    expect(svg).toContain("本周使用率");
+    expect(svg).toContain("扣除本周用量后余额");
     expect(svg).toContain("500.0");
     expect(svg).toContain("25.7");
     expect(svg).toContain("371.5");

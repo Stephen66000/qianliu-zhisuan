@@ -154,36 +154,19 @@ export function generateCompanyUsageSvg(data: CompanyWeeklyReportData): string {
   const monthRemainingClean = data.monthQuotaRemaining.replace(/\s*万$/, "").replace(/\s*亿$/, "");
   const monthRemainingUnit = data.monthQuotaRemaining.includes("亿") ? "亿" : data.monthQuotaRemaining.includes("万") ? "万" : "";
 
-  const quotaColumns = [
-    { x: 87, label: "当月分配额度", field: "allocation" },
-    { x: 202, label: "当月额度使用率", field: "usageRate" },
-    { x: 320, label: "剩余额度", field: "remaining" },
-  ] as const;
-  const quotaBasisSvg = quotaColumns.map(column => {
-    const rows = data.quotaByBasis?.flatMap((row, index) => {
-      const value = row[column.field];
-      return value ? [`<text x="0" y="${20 + index * 19}" font-size="10" fill="#7D8FA4">${escapeXml(row.label)} <tspan dx="4" font-size="13" font-weight="700" fill="#172033">${escapeXml(value)}</tspan></text>`] : [];
-    }) ?? [];
-    if (!rows.length) return "";
-    return `<g transform="translate(${column.x}, ${kpiTopY})">
-      <text x="0" y="0" font-size="10.5" font-weight="500" fill="#7D8FA4">${column.label}</text>
-      ${rows.join("")}
-    </g>`;
-  }).join("");
-  const legacyQuotaSvg = `
-    <!-- 第 1 行：月度额度视角（本月总 Token / Token 消耗总量 / 剩余 Token 总量） -->
+  const quotaSvg = `
     <g transform="translate(87, ${kpiTopY})">
       <text x="0" y="0" font-size="10.5" font-weight="500" fill="#7D8FA4">当月分配额度</text>
       <text x="0" y="28" font-size="21" font-weight="700" fill="#172033">${escapeXml(monthTotalClean)} <tspan font-size="15" font-weight="500" fill="#7D8FA4">${monthTotalUnit}</tspan></text>
     </g>
 
     <g transform="translate(202, ${kpiTopY})">
-      <text x="0" y="0" font-size="10.5" font-weight="500" fill="#7D8FA4">当月Token使用率</text>
+      <text x="0" y="0" font-size="10.5" font-weight="500" fill="#7D8FA4">${monthly ? "当月Token使用率" : "本周使用率"}</text>
       <text x="0" y="28" font-size="21" font-weight="700" fill="#172033">${escapeXml(monthConsumedClean)} <tspan font-size="15" font-weight="500" fill="#7D8FA4">${monthConsumedUnit}</tspan></text>
     </g>
 
     <g transform="translate(320, ${kpiTopY})">
-      <text x="0" y="0" font-size="10.5" font-weight="500" fill="#7D8FA4">${monthly ? "月末剩余额度" : "剩余额度"}</text>
+      <text x="0" y="0" font-size="10.5" font-weight="500" fill="#7D8FA4">${monthly ? "月末剩余额度" : "扣除本周用量后余额"}</text>
       <text x="0" y="28" font-size="21" font-weight="700" fill="#172033">${escapeXml(monthRemainingClean)} <tspan font-size="15" font-weight="500" fill="#7D8FA4">${monthRemainingUnit}</tspan></text>
     </g>
 
@@ -199,7 +182,7 @@ export function generateCompanyUsageSvg(data: CompanyWeeklyReportData): string {
     <text x="87" y="${headerY}" font-size="20" font-weight="700" fill="#172033">${escapeXml(data.enterpriseName)} · Token使用量${monthly ? "月报" : "周报"}<tspan dx="12" font-size="12" font-weight="600" fill="#417EE0">${escapeXml((data.reportMonth ?? data.dateRange).replace(/\s+/g, ""))}</tspan></text>
 
     <!-- 第 1 行：月度额度 -->
-    ${showQuota ? (data.quotaByBasis?.length ? quotaBasisSvg : legacyQuotaSvg) : ""}
+    ${showQuota ? quotaSvg : ""}
 
     <!-- 第 2 行：本周用量视角（全周总请求次数 / 全周 Token 消耗总量 / 团队日均使用量） -->
     <g transform="translate(87, ${kpiTopY + kpiRowStep})">
