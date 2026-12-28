@@ -75,6 +75,7 @@ describe("employee report frozen facts", () => {
       enterpriseId, period: "WEEK", timezone: "Asia/Shanghai", anchor: input.targetDate, now, includeCompanyWeekQuota: true,
     });
     expect(reportFacts.overview.metrics.realTokens).toBe("35000000");
+    expect(reportFacts.companyMonthToDateTokens).toBe("15000000");
     const company = await runCompanyWeeklyReport(input);
     const personal = await runPersonalWeeklyReports({ ...input, userPersonId: "欧阳测试长姓名成员" });
     expect(company.dateRange).toBe("10.26 - 11.1");
@@ -136,8 +137,10 @@ describe("employee report frozen facts", () => {
     const company = await runCompanyWeeklyReport(input);
     const personal = await runPersonalWeeklyReports({ ...input, userPersonId: "欧阳测试长姓名成员" });
     expect(company.summaryText).toContain("当月分配额度：3.0 亿");
-    expect(company.summaryText).toContain("本周使用率：11.7%");
-    expect(company.summaryText).toContain("扣除本周用量后余额：2.7 亿");
+    expect(company.summaryText).toContain("当月累计使用率：5.0%");
+    expect(company.summaryText).toContain("当月剩余额度：2.9 亿");
+    expect(company.summaryText).toContain("全周Token使用量：3500.0 万");
+    expect(company.summaryText).toContain("日均使用水平：500.0 万 /天");
     expect(company.summaryText).not.toContain("套餐折算");
     expect(company.svg).not.toContain("套餐折算");
     expect(company.summaryText).not.toContain("待核");
@@ -271,8 +274,8 @@ describe("employee report frozen facts", () => {
     const input = { db, enterpriseId, kekBase64: "unused", targetDate: when, now, dryRun: true };
     const company = await runCompanyWeeklyReport(input);
     expect(company.summaryText).toContain("当月分配额度：3.0 亿");
-    expect(company.summaryText).toContain("本周使用率：11.7%");
-    expect(company.summaryText).toContain("扣除本周用量后余额：2.7 亿");
+    expect(company.summaryText).toContain("当月累计使用率：5.0%");
+    expect(company.summaryText).toContain("当月剩余额度：2.9 亿");
     const read = () => readEmployeeReportFacts(db, { enterpriseId, period: "WEEK", timezone: "Asia/Shanghai", anchor: when, now });
     const facts = await read();
     expect(facts.quotaForPrincipal(employee).rows.find(row => row.provider === "deepseek")).toMatchObject({
@@ -280,7 +283,7 @@ describe("employee report frozen facts", () => {
     });
     expect(company.summaryText).not.toContain("扣减待确认");
     expect(company.svg).not.toContain("扣减待确认");
-    expect(company.svg).toContain("11.7");
+    expect(company.svg).toContain(">5.0 <tspan");
     expect(company.pngBuffer!.readUInt32BE(16)).toBe(1080);
     const raw = await db.selectFrom("principal_quota_usage").select(["status", "actual"])
       .where("id", "=", rejected.id).executeTakeFirstOrThrow();
@@ -292,5 +295,24 @@ describe("employee report frozen facts", () => {
     expect(withBilledFailure.summaryText).toBe(company.summaryText);
     expect((await read()).quotaForPrincipal(employee).rows.find(row => row.provider === "deepseek")?.confirmed).toBe(false);
     expect(withBilledFailure.summaryText).not.toContain("待核");
+  });
+
+  it("includes earlier weeks in the month-to-date overage but keeps the second row weekly", async () => {
+    await usage(employee, key, "DeepSeek V3", 250000000n, "2026-12-01T00:00:00+08:00");
+    await usage(employee, key, "DeepSeek V3", 140000000n, "2026-12-27T23:59:59+08:00");
+    await usage(employee, key, "DeepSeek V3", 100000000n, "2026-12-28T00:00:00+08:00");
+    const report = await runCompanyWeeklyReport({
+      db, enterpriseId, kekBase64: "unused", dryRun: true,
+      targetDate: new Date("2026-12-27T12:00:00+08:00"), now: new Date("2026-12-28T09:00:00+08:00"),
+    });
+    expect(report.summaryText).toContain("当月分配额度：3.0 亿");
+    expect(report.summaryText).toContain("当月累计使用率：130.0%");
+    expect(report.summaryText).toContain("当月剩余额度：-9000.0 万");
+    expect(report.summaryText).toContain("全周总请求次数：1 次");
+    expect(report.summaryText).toContain("全周Token使用量：1.4 亿");
+    expect(report.summaryText).toContain("日均使用水平：2000.0 万 /天");
+    for (const value of ["130.0", "-9000.0", "1.4", "2000.0"]) {
+      expect(report.svg).toContain(`>${value} <tspan`);
+    }
   });
 });

@@ -12,15 +12,14 @@ export function companyReportPresentation(monthly: boolean, facts: EmployeeRepor
       totalRequests: metrics.requestsWan,
       quotaSummaryLines: [`💎 当月分配额度：${metrics.allocation}`, `📊 当月Token使用率：${metrics.usageRate}`, `🧮 月末剩余额度：${metrics.remaining}`] };
   }
-  // Allocation belongs to the month at the end of the week. Consumption covers
-  // the entire report week, including days before a month boundary.
-  const metrics = facts.companyMonthlyAllocation === null ? null
-    : companyMonthlyMetrics(facts.companyMonthlyAllocation, overview.metrics.realTokens, overview.metrics.requestCount, true);
+  const { companyMonthlyAllocation, companyMonthToDateTokens } = facts;
+  const metrics = companyMonthlyAllocation === null || companyMonthToDateTokens === null ? null
+    : companyMonthlyMetrics(companyMonthlyAllocation, companyMonthToDateTokens, overview.metrics.requestCount, true);
   const quotaSummaryLines = metrics ? [
     `额度${quota.asOfLabel}`,
     `💎 当月分配额度：${metrics.allocation}`,
-    `📊 本周使用率：${metrics.usageRate}`,
-    `🧮 扣除本周用量后余额：${metrics.remaining}`,
+    `📊 当月累计使用率：${metrics.usageRate}`,
+    `🧮 当月剩余额度：${metrics.remaining}`,
   ] : [];
   return {
     reportTitle: "Token使用量周报",

@@ -161,12 +161,12 @@ export function generateCompanyUsageSvg(data: CompanyWeeklyReportData): string {
     </g>
 
     <g transform="translate(202, ${kpiTopY})">
-      <text x="0" y="0" font-size="10.5" font-weight="500" fill="#7D8FA4">${monthly ? "当月Token使用率" : "本周使用率"}</text>
+      <text x="0" y="0" font-size="10.5" font-weight="500" fill="#7D8FA4">${monthly ? "当月Token使用率" : "当月累计使用率"}</text>
       <text x="0" y="28" font-size="21" font-weight="700" fill="#172033">${escapeXml(monthConsumedClean)} <tspan font-size="15" font-weight="500" fill="#7D8FA4">${monthConsumedUnit}</tspan></text>
     </g>
 
     <g transform="translate(320, ${kpiTopY})">
-      <text x="0" y="0" font-size="10.5" font-weight="500" fill="#7D8FA4">${monthly ? "月末剩余额度" : "扣除本周用量后余额"}</text>
+      <text x="0" y="0" font-size="10.5" font-weight="500" fill="#7D8FA4">${monthly ? "月末剩余额度" : "当月剩余额度"}</text>
       <text x="0" y="28" font-size="21" font-weight="700" fill="#172033">${escapeXml(monthRemainingClean)} <tspan font-size="15" font-weight="500" fill="#7D8FA4">${monthRemainingUnit}</tspan></text>
     </g>
 

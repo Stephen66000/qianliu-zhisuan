@@ -57,6 +57,16 @@ export async function readEmployeeReportFacts(db: Kysely<Database>, input: {
       : grants.some(grant => grant.updated_at >= end) ? null
         : scopedGrants.reduce((sum, grant) => sum + BigInt(grant.quota_value), 0n).toString();
     const quotaMonth = employeeQuotaMonth(new Date(end.getTime() - 1), input.timezone);
+    // The top row starts at local midnight on day one of the week-ending month.
+    // The weekly overview still includes every day, even across a month boundary.
+    const companyMonthToDateTokens = companyWeek ? (await trx.selectFrom("ledger_transaction as lt")
+      .innerJoin("ai_request as ar", join => join.onRef("ar.id", "=", "lt.ai_request_id").onRef("ar.enterprise_id", "=", "lt.enterprise_id"))
+      .innerJoin("principal as p", join => join.onRef("p.id", "=", "lt.principal_id").onRef("p.enterprise_id", "=", "lt.enterprise_id"))
+      .select(sql<string>`coalesce(sum(lt.total_input_tokens + lt.total_output_tokens), 0)::text`.as("tokens"))
+      .where("lt.enterprise_id", "=", input.enterpriseId).where("p.type", "=", "EMPLOYEE")
+      .where("lt.status", "=", "SETTLED").where("ar.status", "=", "SUCCEEDED")
+      .where("lt.created_at", ">=", quotaMonth.periodStart).where("lt.created_at", "<", end)
+      .executeTakeFirstOrThrow()).tokens : null;
     const legacyUsage = await trx.selectFrom("ledger_line as l")
       .innerJoin("principal as p", join => join.onRef("p.id", "=", "l.principal_id").onRef("p.enterprise_id", "=", "l.enterprise_id"))
       .innerJoin("provider_resource as r", join => join.onRef("r.id", "=", "l.provider_resource_id").onRef("r.enterprise_id", "=", "l.enterprise_id"))
@@ -127,7 +137,7 @@ export async function readEmployeeReportFacts(db: Kysely<Database>, input: {
     return { factVersion: "employee-report-v2", generatedAt: generatedAt.toISOString(), scope: { type: "EMPLOYEE" as const, enterpriseId: input.enterpriseId },
       snapshotMetadata: { factVersion: "employee-report-v2", generatedAt: generatedAt.toISOString(), scope: "EMPLOYEE" as const,
         timezone: input.timezone, quotaPeriodKey: cutoff.periodKey, quotaAsOf: end.toISOString(), provenance: "repeatable-read;activity=settled-successful-employee;quota=attempt-reservation-month" },
-      overview, models, companyMonthlyAllocation,
+      overview, models, companyMonthlyAllocation, companyMonthToDateTokens,
       quota: quotaForPrincipal(), quotaForPrincipal, personal, provenance: "repeatable-read;activity=settled-successful-employee;quota=attempt-reservation-month" };
   });
 }
